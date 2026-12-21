@@ -5,7 +5,7 @@ use std::{collections::HashSet, f32::consts::TAU};
 fn names_and_ids_round_trip() {
     let mut ids = HashSet::new();
     let mut labels = HashSet::new();
-    assert_eq!(Effect::ALL.len(), 22);
+    assert_eq!(Effect::ALL.len(), 23);
     for (i, &effect) in Effect::ALL.iter().enumerate() {
         assert_eq!(effect as usize, i);
         assert!(ids.insert(effect.id()));
@@ -21,6 +21,8 @@ fn names_and_ids_round_trip() {
     assert!("".parse::<Effect>().is_err());
     assert!("unknown".parse::<Effect>().is_err());
     assert_eq!(Effect::Radio.latency_samples(), 0);
+    assert_eq!(Effect::Clean.latency_samples(), 0);
+    assert_eq!(Effect::Clean.shifts(), (0., 0.));
     assert_eq!(Effect::Feminine.latency_samples(), 2160);
 }
 
@@ -88,6 +90,111 @@ fn reset_drops_all_delayed_speech() {
 
 fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+// Measure steady-state input/output power over an integer number of cycles.
+fn tone_gain(effect: Effect, intensity: f32, hz: f32, amplitude: f32) -> f32 {
+    let mut processor = Processor::new();
+    let mut output = [0.; 480];
+    let mut power = [0f64; 2];
+    for block in 0..140 {
+        let input = std::array::from_fn(|i| {
+            amplitude * (TAU * hz * (480 * block + i) as f32 / 48000.).sin()
+        });
+        processor.process(&input, &mut output, effect, intensity);
+        if block >= 40 {
+            for (&x, y) in input.iter().zip(output) {
+                power[0] += f64::from(x).powi(2);
+                power[1] += f64::from(y).powi(2);
+            }
+        }
+    }
+    (10. * (power[1] / power[0]).log10()) as f32
+}
+
+#[test]
+fn clean_controls_low_mids_without_hollowing_low_voices_or_lifting_hiss() {
+    for (hz, min, max) in [
+        (25., -15., -9.),
+        (74., -1.1, -0.35),
+        (120., -0.8, -0.1),
+        (330., -2.4, -2.0),
+        (600., -1.25, -0.70),
+        (1000., -0.45, -0.10),
+        (3300., -0.10, 0.02),
+        (6800., -0.05, 0.02),
+        (9000., -0.05, 0.02),
+    ] {
+        let clean = tone_gain(Effect::Clean, 0.8, hz, 0.12);
+        let bright = tone_gain(Effect::Conversational, 0.8, hz, 0.12);
+        println!("{hz} Hz clear {clean:+.3} dB, bright conversation {bright:+.3} dB");
+        assert!((min..=max).contains(&clean), "{hz} Hz: {clean:.3} dB");
+    }
+    let full = tone_gain(Effect::Clean, 1., 330., 0.12);
+    assert!((full + 2.8).abs() < 0.05);
+}
+
+#[test]
+fn clean_does_not_raise_quiet_background_or_pump_after_loud_words() {
+    let mut processor = Processor::new();
+    let quiet: Block = std::array::from_fn(|i| 0.0005 * (TAU * i as f32 / 48.).sin());
+    let loud = quiet.map(|x| x * 1000.);
+    let mut output = [0.; 480];
+    for _ in 0..90 {
+        processor.process(&quiet, &mut output, Effect::Conversational, 0.8);
+    }
+    let bright = 20. * (rms(&output) / rms(&quiet)).log10();
+    for (i, input) in [&quiet, &loud, &quiet].into_iter().enumerate() {
+        for block in 0..100 {
+            processor.process(input, &mut output, Effect::Clean, 0.8);
+            if block >= 10 {
+                let gain = 20. * (rms(&output) / rms(input)).log10();
+                if block == 99 {
+                    println!(
+                        "Clear speech segment {i}: {gain:+.3} dB, previous quiet lift {bright:+.3} dB"
+                    );
+                }
+                assert!((-0.42..=-0.10).contains(&gain), "{i} {block} {gain}");
+            }
+        }
+    }
+}
+
+#[test]
+fn clean_limits_hot_peaks_without_delayed_taps_or_sibilant_boost() {
+    let mut processor = Processor::new();
+    let mut output = [0.; 480];
+    let mut impulse = [0.; 480];
+    impulse[0] = 1.;
+    processor.process(&impulse, &mut output, Effect::Clean, 0.8);
+    assert!((0.80..=0.89).contains(&output[0]));
+    for block in 1..30 {
+        processor.process(&[0.; 480], &mut output, Effect::Clean, 0.8);
+        if block >= 5 {
+            assert!(
+                output.iter().all(|v| v.abs() < 1e-5),
+                "tail at block {block}"
+            );
+        }
+    }
+    let mut random = 0x1b3d_9201u32;
+    let mut high = Filter::high(5500.);
+    let mut power = [0f64; 2];
+    for block in 0..50 {
+        let input = std::array::from_fn(|_| {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            let hiss = high.run((random as i32) as f32 / i32::MAX as f32);
+            if block % 10 < 4 { hiss * 0.02 } else { 0. }
+        });
+        processor.process(&input, &mut output, Effect::Clean, 0.8);
+        for (&x, y) in input.iter().zip(output) {
+            power[0] += f64::from(x).powi(2);
+            power[1] += f64::from(y).powi(2);
+        }
+    }
+    let delta = 10. * (power[1] / power[0]).log10();
+    println!("Sibilant burst energy change {delta:+.3} dB");
+    assert!((-0.15..=0.01).contains(&delta));
 }
 
 #[test]

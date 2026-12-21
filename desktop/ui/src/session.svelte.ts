@@ -1,11 +1,12 @@
-import type { Engine, Snapshot, Controls, Device, Effect, Route } from './api';
+import type { Engine, Snapshot, Controls, Device, Effect, Route, ReviewAction } from './api';
+import { canMonitor } from './routing';
 
 export class Session {
   devices = $state.raw<Device[]>([]);
   effects = $state.raw<Effect[]>([]);
   snapshot = $state.raw<Snapshot | null>(null);
   route = $state<Route>({ input: null, send: null, monitor: null, stable: false });
-  controls = $state<Controls>({ effect: 'radio', intensity: 0.8, gain: 0.8, monitorGain: 0.15, muted: false });
+  controls = $state<Controls>({ effect: 'clean', intensity: 0.8, gain: 0.8, monitorGain: 0.25, muted: false });
   running = $derived(!!this.snapshot?.running);
   preview = $derived(this.running && !this.snapshot?.route.send);
   active = $derived(this.effects.find(e => e.id === this.controls.effect));
@@ -15,10 +16,15 @@ export class Session {
   padNames = $state.raw<string[]>([]);
   failure = $state('');
   disconnected = $state(false);
+  monitoring = $derived(!!this.route.monitor && this.controls.monitorGain > 0);
+  monitorPending = $state(false);
+  reviewPending = $state(false);
+  reviewState = $derived(this.snapshot?.stats.reviewState ?? 'empty');
+  updating = $state(false);
+  private previousGain = .25;
 
   private engine: Engine;
   private polling = false;
-  private updating = false;
   private revision = 0;
   private lifetime = 0;
   private wake = () => {};
@@ -66,7 +72,7 @@ export class Session {
   }
 
   private async read() {
-    if (this.polling || this.busy || this.updating) return;
+    if (this.polling || this.busy || this.updating || this.monitorPending || this.reviewPending) return;
     this.polling = true;
     const revision = this.revision;
     try {
@@ -76,6 +82,7 @@ export class Session {
       // A reloaded view inherits any live engine. Inactive selections are drafts.
       if (state.running) {
         if (!this.running) this.route = { ...state.route };
+        else this.route.monitor = state.route.monitor;
         this.controls = { ...state.controls };
       }
       this.snapshot = state;
@@ -89,7 +96,7 @@ export class Session {
   async start(preview: boolean) {
     if (this.running || this.busy || !this.snapshot || this.disconnected || !this.active) return;
     const route = { ...this.route, send: preview ? null : this.route.send };
-    if (preview ? !route.monitor : !route.send) return;
+    if (preview ? !this.monitoring : !route.send) return;
     this.busy = 'Starting';
     this.failure = '';
     this.lifetime++;
@@ -113,6 +120,7 @@ export class Session {
     this.lifetime++;
     this.revision++;
     this.updating = false;
+    this.reviewPending = this.monitorPending = false;
     try {
       this.snapshot = await this.engine.stop();
       this.disconnected = false;
@@ -120,6 +128,60 @@ export class Session {
       this.failure = String(error);
     } finally {
       this.busy = null;
+    }
+  }
+
+  toggleMonitor() {
+    if (!this.route.monitor || this.monitorPending) return;
+    return this.change({ monitorGain: this.monitoring ? 0 : this.previousGain });
+  }
+
+  async setMonitor(id: string | null) {
+    if (this.preview || this.monitorPending || this.busy || this.disconnected || this.reviewPending) return;
+    if (id && (id === this.route.send || !this.devices.some(d => !d.input && d.id === id && canMonitor(d.name)))) {
+      this.failure = 'Choose separate headphones for private monitoring.';
+      return;
+    }
+    this.failure = '';
+    if (!this.running) {
+      this.route.monitor = id;
+      return;
+    }
+    this.monitorPending = true;
+    const lifetime = this.lifetime;
+    const revision = ++this.revision;
+    try {
+      const state = await this.engine.setMonitor(id);
+      if (lifetime !== this.lifetime) return;
+      this.route.monitor = state.route.monitor;
+      if (revision === this.revision) this.snapshot = state;
+    } catch (error) {
+      if (lifetime === this.lifetime) this.failure = String(error);
+    } finally {
+      if (lifetime === this.lifetime) {
+        this.monitorPending = false;
+        this.wake();
+      }
+    }
+  }
+
+  async review(action: ReviewAction) {
+    if (!this.running || this.disconnected || this.updating || this.monitorPending || this.reviewPending || this.busy) return;
+    if (action !== 'clear' && (!this.monitoring || this.controls.muted || this.snapshot?.controls.muted)) return;
+    this.reviewPending = true;
+    const lifetime = this.lifetime;
+    const revision = ++this.revision;
+    this.failure = '';
+    try {
+      const state = await this.engine.review(action);
+      if (revision === this.revision) this.snapshot = state;
+    } catch (error) {
+      if (lifetime === this.lifetime) this.failure = String(error);
+    } finally {
+      if (lifetime === this.lifetime) {
+        this.reviewPending = false;
+        this.wake();
+      }
     }
   }
 
@@ -158,6 +220,7 @@ export class Session {
   // responds. Stop invalidates this generation without waiting for a reply.
   async change(patch: Partial<Controls>) {
     if (this.busy || this.disconnected) return;
+    if (patch.monitorGain === 0 && this.controls.monitorGain > 0) this.previousGain = this.controls.monitorGain;
     this.controls = { ...this.controls, ...patch };
     if (!this.running) return;
     this.revision++;

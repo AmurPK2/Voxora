@@ -121,6 +121,13 @@ fn loopback(name: &str) -> bool {
     .any(|pattern| text.contains(pattern))
 }
 
+fn headphone_bus(name: &str) -> bool {
+    let name = name.to_lowercase().replace('–', "-");
+    ["steelseries sonar - gaming", "steelseries sonar - chat"]
+        .iter()
+        .any(|bus| name == *bus || name.starts_with(&format!("{bus} (")))
+}
+
 fn validate(route: &Route) -> Result<(), String> {
     if route.send.is_none() && route.monitor.is_none() {
         return Err("Choose a send output or headphones for a private preview.".into());
@@ -171,7 +178,7 @@ fn endpoint(host: &cpal::Host, id: &str, input: bool, monitor: bool) -> Result<E
     if matches!(name.name(), "default_input" | "default_sink") {
         return Err("Choose an explicit audio endpoint.".into());
     }
-    if (input || monitor) && loopback(name.name()) {
+    if (input || (monitor && !headphone_bus(name.name()))) && loopback(name.name()) {
         return Err(if input {
             "Choose a physical microphone to avoid capturing the outgoing virtual cable."
         } else {
@@ -299,6 +306,12 @@ mod tests {
         assert!(loopback("SteelSeries Sonar – Microphone"));
         assert!(loopback("CABLE-D Input"));
         assert!(!loopback("Headphones (USB Audio)"));
+        assert!(headphone_bus(
+            "SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)"
+        ));
+        assert!(!headphone_bus(
+            "SteelSeries Sonar - Microphone (SteelSeries Sonar Virtual Audio Device)"
+        ));
         let mut route = Route {
             input: None,
             send: None,

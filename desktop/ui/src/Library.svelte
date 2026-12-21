@@ -18,10 +18,14 @@
   let locked = $derived(!!session.busy || session.disconnected);
   // The initial selection stays within reach on compact displays. Preserve
   // engine order while browsing so live selection never shuffles the grid.
-  let ordered = $derived(session.effects.slice().sort((a, b) => Number(b.id === 'radio') - Number(a.id === 'radio')));
+  const descriptions: Record<string, string> = {
+    clean: 'Close to your own voice',
+    radio: 'Walkie-talkie effect'
+  };
+  let ordered = $derived(session.effects.slice().sort((a, b) => Number(b.id === 'clean') - Number(a.id === 'clean')));
   let visible = $derived(ordered.filter(effect =>
     (!favoritesOnly || favorites.includes(effect.id)) &&
-    (effect.name + ' ' + effect.description).toLowerCase().includes(query.trim().toLowerCase())
+    [effect.name, effect.description, descriptions[effect.id]].join(' ').toLowerCase().includes(query.trim().toLowerCase())
   ));
 
   // Only presentation choices persist here. Never remember a live route or mic.
@@ -50,9 +54,9 @@
       {#if current}<Orb id={current.id} />{/if}
     </div>
     <div class="selection" aria-live="polite">
-      <div class="eyebrow"><AudioLines size={16} /> Selected effect</div>
+      <div class="eyebrow"><AudioLines size={16} /> DSP only · No AI</div>
       <h1 class={{ long: (current?.name.length ?? 0) > 12 }}>{current?.name ?? 'Voxora'}<span>.</span></h1>
-      <p>{current?.description ?? 'Local voice processing'}</p>
+      <p>{current ? descriptions[current.id] ?? current.description : 'Local voice processing'}</p>
     </div>
     {#if current?.id === 'bypass'}
       <p class="warning">Bypass leaves your voice unchanged.</p>
@@ -82,10 +86,11 @@
         {const selected = $derived(effect.id === current?.id)}
         {const saved = $derived(favorites.includes(effect.id))}
         <div class={["tile", { selected }]}>
-          <button class="choose" disabled={locked} aria-pressed={selected} title={effect.description}
+          <button class="choose" disabled={locked} aria-pressed={selected} title={descriptions[effect.id] ?? effect.description}
+            aria-label={effect.name}
             onclick={() => select(effect.id)}>
             <Orb id={effect.id} />
-            <span>{effect.name}</span>
+            <span>{effect.name}{#if effect.id === 'radio'}<small>Walkie-talkie</small>{/if}</span>
           </button>
           <button class={["favorite icon", { saved }]} aria-pressed={saved}
             aria-label={'Favorite ' + effect.name} title={saved ? 'Remove from favorites' : 'Add to favorites'}
@@ -170,6 +175,7 @@
     overflow-wrap: anywhere; justify-content: start;
   }
   .icon.favorite { color: #6f727b; width: 31px; height: 36px; }
+  .choose small { display: block; font-weight: 450; font-size: 12px; margin-top: 1px; }
   .icon.saved, .icon.favorite:hover, .highlight { color: var(--burnt); }
   .empty { grid-column: 1/-1; display: grid; gap: 14px; justify-items: center; padding-top: 20px; }
   @media (min-height: 845px) { .list { --rows: 5; } }

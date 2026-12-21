@@ -1,8 +1,24 @@
-# Voxora 3.0 Aurora • Alpha 1 verification
+# Voxora 3.0 Aurora • Alpha 2 verification
 
-Windows-first migration from v2.4.0, branch `rewrite/rust`. The app remains in local testing. There has been no upload, driver installation, default-device change or modification to the old installation. Use the [build, routing and benchmark commands](README.md) to reproduce these checks.
+Windows-first migration from v2.4.0, branch `rewrite/rust`. The alpha remains in testing. No drivers were installed, no default devices were changed and the old installation was left intact. Use the [build, routing and benchmark commands](README.md) to reproduce these checks.
 
-## Windows results
+## Alpha 2 on Windows
+
+Tested 2026-12-22 on the Windows x64 machine described below. Both WASAPI runs used the production CLI with a generated signal, Fast buffering, intensity 0.8 and send gain 0.8. Each run used a separate reader for 12 seconds on the idle HitPaw capture endpoint at 44.1 kHz stereo. Both had zero reported underruns, overruns and callback deadline misses. Mute emptied the send queue and reduced the send peak to zero.
+
+| Effect | Reader envelope correlation | Suspected 10 ms gaps | Peak | Max callback work |
+| --- | ---: | ---: | ---: | ---: |
+| Clear speech | 0.968 | 0 | 0.1255 | 26 µs |
+| Deep | 0.971 | 0 | 0.1840 | 41 µs |
+
+These checks confirm local signal continuity over short intervals. They cannot establish speech quality, the cause of a specific caller's problem or end-to-end latency. No physical mic, headphone playback or remote call was used.
+
+- **Microphone and buffering.** A simulated 0.5 ms offset between stereo channels previously cancelled a 1 kHz tone. Capture now follows one usable channel. Tests also cover 2,048-frame requests at 44.1 kHz, exact packet boundaries and a one-frame shortage. In the 90-second simulation the queue after one 50 ms stall settled near 31 ms instead of staying near 60 ms. Windows processing now requests MMCSS Audio scheduling when available.
+- **Listening.** Simulated tests verify headphone changes during send, independent send and playback, private five-second review, mute and clearing. They also verify queued speech is discarded when leaving Clear speech for Deep. The Soundboard button and the DSP-only label are visible on the main screen.
+- **Timing.** Two offline sweeps covered 23 modes including bypass, 500 measured blocks per mode. The first had one 34.43 ms block on Tiny creature. A separate 6,000-block run of that effect peaked at 0.76 ms, and the second sweep had no blocks at or above 10 ms. A short benchmark cannot rule out intermittent stalls.
+- **Build.** All 53 Rust tests passed in release mode including ignored cases and reader tests. All 16 UI tests passed with the fake engine. Rustfmt, Clippy, Svelte checks and production builds passed. The four files in the portable ZIP matched their source files by SHA-256. The unsigned NSIS installer was built locally and left uninstalled.
+
+## Alpha 1 Windows results
 
 Test host on 2026-12-21: Windows x64 build 26300, AMD Ryzen 5 9600X, stable Rust 1.100.1 for x86_64-pc-windows-gnu with LLVM-MinGW, Node 24.16.0. CPU processing only. The release binaries include the UI and native shifter. The portable folder includes the matching WebView2 loader. The unsigned NSIS installer was built but never installed. The portable ZIP was checked against the individual files.
 
@@ -43,8 +59,8 @@ The shifted path has a nominal 2,160-sample delay at 48 kHz. A queue, asynchrono
 | Area | Implemented in 3.0 | Remaining |
 | --- | --- | --- |
 | Audio | Native headless runner and Tauri service. Bounded SPSC queues, worker, independent DSP states, adaptive resampling, mute generations, safety checks and counters | Real microphone evaluation, unplug/sleep recovery matrix, tighter device timestamp tracking and receiver delay percentiles |
-| DSP | Nine reference effects and twelve new designs. Signalsmith and Linear from the reference tree with their MIT notices. No model downloads | Level-matched listening in Norwegian and English, advanced tuning, undo, preset export and profile calibration |
-| Studio | Aurora controls, explicit preview, favorites, filtering, effect intensity, send/monitor gains, routing guidance, diagnostics, emergency stop while focused | Full Voice Lab, personal EQ, background tray mode, global shortcuts and persistent presets |
+| DSP | Nine reference effects and thirteen new designs, including Clear speech. Signalsmith and Linear from the reference tree with their MIT notices. No model downloads | Level-matched listening in Norwegian and English, advanced tuning, undo, preset export and profile calibration |
+| Studio | Aurora controls, preview, headphone changes during send, five-second voice test, favorites, filtering, effect intensity, send/monitor gains, routing guidance, diagnostics, emergency stop while focused | Full Voice Lab, personal EQ, background tray mode, global shortcuts and persistent presets |
 | Soundboard | Eight synthesized pads, WAV/MP3/FLAC file selection, local gain, reset, stop and keys 1–8. Cancelled clips cannot resume on unmute | Custom files and levels are session-only. One clip plays at a time |
 | Compatibility | Opt-in import of four settings. Legacy application and settings preserved | AI, model references, routes and personal data stay in 2.4. No automatic switchover |
 | Platform | Windows binary and NSIS, cross-platform CI definition, Linux PipeWire helper and CPAL backend, Core Audio via CPAL on macOS | Native Linux and macOS builds, route tests, packaging, signing, rights review and CI execution |

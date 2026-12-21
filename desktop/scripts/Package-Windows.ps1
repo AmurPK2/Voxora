@@ -15,11 +15,13 @@ try {
     if ($LASTEXITCODE) { throw 'Release build failed' }
     $info = cargo metadata --locked --format-version 1 --filter-platform $triple | ConvertFrom-Json -Depth 100
     if ($LASTEXITCODE) { throw 'Could not collect dependency notices' }
-    $dir = Join-Path $PWD 'artifacts\Voxora-3.0-alpha.1'
+    $version = (Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+    if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*$') { throw 'Unexpected version string' }
+    $dir = Join-Path $PWD "artifacts\Voxora-$version"
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -LiteralPath 'target\release\voxora-desktop.exe' -Destination "$dir\Voxora.exe"
     Copy-Item -LiteralPath 'target\release\voxora-cli.exe' -Destination $dir
-    $resources = @{ '../artifacts/Voxora-3.0-alpha.1/NOTICES.txt' = 'NOTICES.txt' }
+    $resources = @{ "../artifacts/Voxora-$version/NOTICES.txt" = 'NOTICES.txt' }
     if ($triple.EndsWith('-gnu')) {
         Copy-Item -LiteralPath 'target\release\WebView2Loader.dll' -Destination $dir
     }

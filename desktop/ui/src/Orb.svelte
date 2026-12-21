@@ -3,7 +3,7 @@
 
   const hues: Record<string, number> = {
     bypass: 210, feminine: 338, bright: 38, deep: 222, monster: 277, robot: 176,
-    radio: 23, echo: 195, chipmunk: 42, trump: 13, narrator: 161, conversational: 260,
+    clean: 23, radio: 188, echo: 195, chipmunk: 42, trump: 13, narrator: 161, conversational: 260,
     'radio-host': 8, 'soft-studio': 210, announcer: 30, telephone: 190, intercom: 228,
     'tiny-creature': 306, giant: 245, 'spectral-double': 173, vocoder: 320, 'space-pilot': 202
   };

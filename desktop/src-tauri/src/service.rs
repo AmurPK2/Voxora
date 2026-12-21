@@ -27,10 +27,10 @@ impl Default for Snapshot {
                 stable: false,
             },
             controls: Controls {
-                effect: "radio".into(),
+                effect: "clean".into(),
                 intensity: 0.8,
                 gain: 0.8,
-                monitor_gain: 0.15,
+                monitor_gain: 0.25,
                 muted: false,
             },
             stats: Stats::default(),
@@ -42,6 +42,8 @@ pub enum Action {
     Read,
     Start(Route, Controls),
     Edit(Controls),
+    Monitor(Option<String>),
+    Review(voxora_io::ReviewAction),
     Play(std::sync::Arc<[f32]>, f32),
     SilencePads,
     Stop,
@@ -72,6 +74,8 @@ impl Studio {
         self.state.stats.monitor_peak = 0.;
         self.state.stats.send_queue_ms = 0.;
         self.state.stats.monitor_queue_ms = 0.;
+        self.state.stats.review_state = voxora_io::ReviewState::Empty;
+        self.state.stats.review_ms = 0;
     }
     fn apply(&mut self, action: Action) -> Reply {
         self.refresh();
@@ -115,6 +119,21 @@ impl Studio {
                 }
             }
             Action::Stop => self.stop(),
+            Action::Monitor(id) => {
+                let session = self
+                    .session
+                    .as_mut()
+                    .ok_or("Start sending before changing headphones.")?;
+                session.set_monitor(id.clone())?;
+                self.state.route.monitor = id;
+            }
+            Action::Review(action) => {
+                let session = self
+                    .session
+                    .as_mut()
+                    .ok_or("Start a preview or send first.")?;
+                session.review(action)?;
+            }
         }
         self.refresh();
         Ok(self.state.clone())
@@ -173,6 +192,15 @@ mod tests {
         assert_eq!(json["running"], false);
         assert!(json["route"]["input"].is_null() && json["route"]["monitor"].is_null());
         assert_eq!(json["stats"]["sendPeak"], 0.0);
+        assert_eq!(json["stats"]["reviewState"], "empty");
+        assert_eq!(json["stats"]["reviewMs"], 0);
+        assert_eq!(json["controls"]["effect"], "clean");
+        assert!(
+            studio
+                .apply(Action::Review(voxora_io::ReviewAction::Record))
+                .is_err()
+        );
+        assert!(studio.apply(Action::Monitor(Some("test".into()))).is_err());
         assert!(studio.apply(Action::Edit(snap.controls.clone())).is_err());
         assert!(
             studio

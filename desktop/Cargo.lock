@@ -4351,7 +4351,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voxora-cli"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 dependencies = [
  "hound",
  "serde_json",
@@ -4361,7 +4361,7 @@ dependencies = [
 
 [[package]]
 name = "voxora-core"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 dependencies = [
  "cc",
  "realfft",
@@ -4370,7 +4370,7 @@ dependencies = [
 
 [[package]]
 name = "voxora-desktop"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 dependencies = [
  "rfd",
  "rubato",
@@ -4385,13 +4385,14 @@ dependencies = [
 
 [[package]]
 name = "voxora-io"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 dependencies = [
  "cpal",
  "rtrb",
  "rubato",
  "serde",
  "voxora-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

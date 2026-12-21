@@ -49,6 +49,7 @@ presets! {
     SpectralDouble: "spectral-double", "Spectral double", "A drifting double tracks you", 0., 0.;
     Vocoder: "vocoder", "Synth vocoder", "Speech on a synth chord", 0., 0.;
     SpacePilot: "space-pilot", "Space pilot", "Radio with a metallic flutter", 0., 0.;
+    Clean: "clean", "Clear speech", "Natural pitch, less boxy sound", 0., 0.;
 }
 
 impl Effect {

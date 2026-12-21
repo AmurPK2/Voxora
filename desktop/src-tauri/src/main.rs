@@ -9,7 +9,7 @@ use service::{Action, Service, Snapshot};
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
 use voxora_core::Effect;
-use voxora_io::{Controls, Device, Route};
+use voxora_io::{Controls, Device, ReviewAction, Route};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +52,16 @@ async fn start(
 #[tauri::command]
 async fn set_controls(service: State<'_, Service>, controls: Controls) -> Result<Snapshot, String> {
     service.request(Action::Edit(controls)).await
+}
+
+#[tauri::command]
+async fn set_monitor(service: State<'_, Service>, id: Option<String>) -> Result<Snapshot, String> {
+    service.request(Action::Monitor(id)).await
+}
+
+#[tauri::command]
+async fn review(service: State<'_, Service>, action: ReviewAction) -> Result<Snapshot, String> {
+    service.request(Action::Review(action)).await
 }
 #[tauri::command]
 async fn stop(service: State<'_, Service>) -> Result<Snapshot, String> {
@@ -188,6 +198,8 @@ fn main() {
             start,
             stop,
             set_controls,
+            set_monitor,
+            review,
             pads,
             import_pad,
             reset_pad,

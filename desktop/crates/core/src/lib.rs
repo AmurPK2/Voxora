@@ -23,6 +23,17 @@ fn safe_sample(x: f32) -> f32 {
     if x.is_finite() { x.clamp(-1., 1.) } else { 0. }
 }
 
+// Keep normal speech linear. A continuous-slope knee limits only hot peaks.
+fn speech_peak(x: f32) -> f32 {
+    const KNEE: f32 = 0.72;
+    const MARGIN: f32 = 0.17;
+    if x.abs() <= KNEE {
+        x
+    } else {
+        (KNEE + MARGIN * ((x.abs() - KNEE) / MARGIN).tanh()).copysign(x)
+    }
+}
+
 /// Persistent mono worker state. Release the owner off the device callback.
 /// Two preallocated colour chains permit a one-block crossfade without running
 /// a second shifter. Shifted and unshifted effects have different delays.
@@ -82,6 +93,14 @@ impl Processor {
     }
 
     fn prepare(&mut self, input: &Block, dst: &mut Block) {
+        // A fixed input level prevents room noise rising in pauses. Do not
+        // even ramp down from the previous effect's automatic gain.
+        if self.effect == Some(Effect::Clean) {
+            for (y, &x) in dst.iter_mut().zip(input) {
+                *y = self.high_pass.run(safe_sample(x));
+            }
+            return;
+        }
         let peak = input.iter().fold(0f32, |p, x| p.max(safe_sample(*x).abs()));
         self.peak = peak.max(self.peak * 0.92);
         let gain = (0.10 / self.peak.max(0.001)).clamp(1., 4.);
@@ -114,8 +133,19 @@ impl Processor {
             1.
         };
         let shifted = effect.latency_samples() != 0;
+        // Clear speech uses a different input filter and no automatic lift.
+        // Discard the previous chain's delayed taps and gain at the boundary.
+        let speech_switch = changed && (effect == Effect::Clean || previous == Some(Effect::Clean));
+        if speech_switch {
+            self.high_pass = Filter::high(if effect == Effect::Clean { 46. } else { 65. });
+            self.gain = 1.;
+            self.peak = 0.09;
+        }
         let crossfade = previous.filter(|p| {
-            changed && *p != Effect::Bypass && p.latency_samples() == effect.latency_samples()
+            changed
+                && !speech_switch
+                && *p != Effect::Bypass
+                && p.latency_samples() == effect.latency_samples()
         });
         if changed {
             if previous.is_some_and(|p| p.latency_samples() != effect.latency_samples()) {
@@ -153,7 +183,11 @@ impl Processor {
                 let outgoing = self.retired.apply(old, *y, self.intensity);
                 value = outgoing + t * (value - outgoing);
             }
-            *y = safe_sample(0.95 * (value / 0.95).tanh());
+            *y = safe_sample(if effect == Effect::Clean {
+                speech_peak(value)
+            } else {
+                0.95 * (value / 0.95).tanh()
+            });
             // Never mix dry speech into a shifted path. Bridge different
             // latencies with a short taper to/from silence instead.
             if changed && crossfade.is_none() && previous.is_some() && i < 96 {

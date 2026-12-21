@@ -5,14 +5,19 @@
   import Send from '@lucide/svelte/icons/send';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import AudioLines from '@lucide/svelte/icons/audio-lines';
+  import AudioWaveform from '@lucide/svelte/icons/audio-waveform';
   import type { Session } from './session.svelte';
   import type { Route } from './api';
   import Level from './Level.svelte';
-  import { expectedInput, isVirtual } from './routing';
+  import { canMonitor, expectedInput, isVirtual } from './routing';
 
-  let { session }: { session: Session } = $props();
+  let { session, openTest }: { session: Session; openTest(): void } = $props();
   let locked = $derived(!!session.busy || session.disconnected);
   let frozen = $derived(locked || session.running || session.refreshing);
+  let monitorFrozen = $derived(locked || session.preview || session.refreshing || session.monitorPending ||
+    session.reviewPending || session.updating);
+  let review = $derived(session.reviewState);
+  let queued = $derived(session.snapshot?.stats.sendQueueMs);
   let send = $derived(session.devices.find(d => !d.input && d.id === session.route.send));
   let pair = $derived(send && expectedInput(send.name));
   let inputs = $derived(session.devices.filter(d => d.input));
@@ -25,14 +30,22 @@
   {const current = $derived(session.route[field])}
   {const selected = $derived(devices.find(d => d.id === current))}
   <div class="device">
-    <select value={current ?? ''} aria-label={label} disabled={frozen}
-      title={selected?.name || empty}
-      onchange={e => session.route[field] = e.currentTarget.value || null}>
+    <select value={current ?? ''} aria-label={label} disabled={field === 'monitor' ? monitorFrozen : frozen}
+      title={field === 'monitor' && session.preview ? 'Stop preview to change headphones.' : selected?.name || empty}
+      onchange={e => {
+        const next = e.currentTarget.value || null;
+        if (field === 'monitor') {
+          // Keep displaying the real endpoint until Rust confirms the switch.
+          e.currentTarget.value = current ?? '';
+          void session.setMonitor(next);
+        } else session.route[field] = next;
+      }}>
       <option value="">{empty}</option>
       {#if current && !selected}<option value={current} disabled>Device unavailable</option>{/if}
       {#each devices as d}
-        {const blocked = $derived(field !== 'send' && isVirtual(d.name))}
-        <option value={d.id} disabled={blocked}>{d.name}{blocked ? ' · virtual' : ''}</option>
+        {const blocked = $derived(field === 'input' ? isVirtual(d.name) : field === 'monitor' &&
+          (!canMonitor(d.name) || d.id === session.route.send))}
+        <option value={d.id} disabled={blocked}>{d.name}{blocked ? ' · unavailable' : ''}</option>
       {/each}
     </select>
     <ChevronDown size={17} />
@@ -42,6 +55,10 @@
 <section class="routing glass" aria-label="Audio routing">
   <div class="heading">
     <h2>Audio routing</h2>
+    <button class={['test', 'pill', { recording: review === 'recording' }]} aria-label="Voice test" onclick={openTest}>
+      <AudioWaveform size={16} />
+      {review === 'recording' ? 'Recording' : review === 'playing' ? 'Playing' : 'Voice test'}
+    </button>
     <button class="icon" title="Refresh devices" aria-label="Refresh devices" disabled={session.refreshing}
       onclick={() => session.refresh()}><RefreshCw size={17} /></button>
   </div>
@@ -55,7 +72,12 @@
   </div>
   <div class="group">
     <h3><Send size={16} /> Send to
-      {#if session.preview}<small>Off during preview</small>{/if}
+      {#if session.preview}<small>Off during preview</small>
+      {:else if session.running && queued != null}
+        <small class="queued" title="Current send queue, excluding effect and device delay">
+          {session.snapshot?.controls.muted ? 'Muted' : Math.round(queued) + ' ms queued'}
+        </small>
+      {/if}
     </h3>
     {@render device('send', 'Send to', 'Choose a virtual cable')}
     <p class="hint" title={pair || suggested?.name}>
@@ -68,19 +90,24 @@
       change={gain => session.change({ gain })} />
   </div>
   <div class="group">
-    <h3><Headphones size={17} /> Headphones
-      <small>{session.route.monitor ? session.running ? 'Monitor on' : 'Monitor ready' : 'Monitor off'}</small>
-    </h3>
+    <div class="heading">
+      <h3><Headphones size={17} /> Headphones</h3>
+      <button class="hear" role="switch" aria-checked={session.monitoring}
+        title={session.route.monitor ? 'Listen to your processed voice' : 'Select headphones first'}
+        disabled={locked || session.monitorPending || !session.route.monitor} onclick={() => session.toggleMonitor()}>
+        Hear myself <i></i>
+      </button>
+    </div>
     {@render device('monitor', 'Headphones', 'Off · select headphones to preview')}
     <Level label="Monitor level" value={session.controls.monitorGain} max={.5}
-      disabled={locked || !session.route.monitor} change={monitorGain => session.change({ monitorGain })} />
+      disabled={locked || session.monitorPending || !session.route.monitor} change={monitorGain => session.change({ monitorGain })} />
   </div>
   <div class="buffer">
     <strong>Send buffer</strong>
     <div class="switch">
-      <button class={{ chosen: !session.route.stable }} aria-pressed={!session.route.stable} disabled={frozen}
+      <button class={{ chosen: !session.route.stable }} aria-pressed={!session.route.stable} disabled={frozen} title="Lower starting delay"
         onclick={() => session.route.stable = false}>Fast</button>
-      <button class={{ chosen: session.route.stable }} aria-pressed={session.route.stable} disabled={frozen}
+      <button class={{ chosen: session.route.stable }} aria-pressed={session.route.stable} disabled={frozen} title="Allow more buffering if send audio skips"
         onclick={() => session.route.stable = true}>Stable</button>
     </div>
   </div>
@@ -94,7 +121,20 @@
   }
   .heading, h3, .buffer { display: flex; align-items: center; }
   .heading { justify-content: space-between; }
-  .heading button { margin-right: -7px; }
+  .heading .icon { margin-right: -7px; }
+  .test { margin-left: auto; background: #fff6ed; border: 1px solid #fc590c40; font-size: 13px; color: var(--burnt); padding: 7px 11px; }
+  .test:hover, .test.recording { background: #ffdbc1; }
+  .test.recording { color: #9a1000; }
+  .hear { font-size: 13px; min-height: 24px; font-weight: 550; border-radius: 10px; }
+  .hear i { width: 33px; height: 19px; border-radius: 18px; background: #7a7f88; padding: 2px; transition: 180ms; }
+  .hear i::before { content: ''; display: block; width: 15px; height: 15px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #30313640; transition: transform 180ms; }
+  .hear[aria-checked="true"] i { background: #eb570f; }
+  .hear[aria-checked="true"] i::before { transform: translateX(14px); }
+  .queued { font-variant-numeric: tabular-nums; }
+  @media (max-width: 940px) {
+    h2 { font-size: 19px; }
+    .test { gap: 5px; padding: 6px 9px; }
+  }
   .group { display: grid; gap: 8px; }
   h3 { gap: 8px; margin: 0; font-size: 14px; font-weight: 620; }
   h3 :global(svg) { color: var(--burnt); }

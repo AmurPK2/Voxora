@@ -1,9 +1,12 @@
 <script lang="ts">
   import type { Session } from './session.svelte';
+  import { expectedInput } from './routing';
 
   let { session }: { session: Session } = $props();
   let stats = $derived(session.snapshot?.stats);
   let backends = $derived([...new Set(session.devices.map(d => d.backend))].join(', '));
+  let output = $derived(session.devices.find(d => !d.input && d.id === session.route.send));
+  let callInput = $derived(output && expectedInput(output.name));
 </script>
 
 <div class="facts">
@@ -16,16 +19,22 @@
     <strong>{backends || 'No devices found'}</strong>
   </div>
   <div>
-    <span>{session.active?.name || 'Effect'} delay</span>
+    <span>Effect delay</span>
     <strong>{session.active ? session.active.latencySamples / 48 + ' ms' : '—'}</strong>
   </div>
 </div>
-<p>Effect delay is nominal. Device buffers, routing and call latency are separate.</p>
+<p>Effect delay is nominal. Queued audio adds delay before devices, routing and the call itself.</p>
 {#if stats}
+  {#if stats.underruns > 0}
+    <p class="alert" role="status">Audio ran out during {session.running ? 'this' : 'the last'} session.
+      {#if !session.preview && !session.route.stable}For send gaps, stop audio and try Stable.
+      {:else}Close heavy apps and test with wired headphones.{/if}
+    </p>
+  {/if}
   <h3>{session.running ? 'Live session' : stats.frames ? 'Last session' : 'No active session'}</h3>
   {#if session.running}
     <table>
-      <thead><tr><th>Output</th><th>Queued</th><th>Clock correction</th></tr></thead>
+      <thead><tr><th>Output</th><th>Queue delay</th><th>Clock correction</th></tr></thead>
       <tbody>
         {#if session.snapshot?.route.send}
           <tr><td>Send</td><td>{stats.sendQueueMs.toFixed(1)} ms</td><td>{stats.sendDriftPpm.toFixed(0)} ppm</td></tr>
@@ -45,6 +54,10 @@
   </div>
   {#if stats.error}<p role="alert">{stats.error}</p>{/if}
 {/if}
+<h3>Check the sound path</h3>
+<p><b>Hollow or doubled voice?</b> Use headphones. Turn off headset sidetone and Windows “Listen to this device” when using Hear myself. Feed the virtual mic from Voxora alone.</p>
+<p><b>Wrong voice in Discord?</b> In Voice &amp; Video, choose {callInput || 'the paired virtual microphone'} as the input. Keep the physical mic as Voxora’s input.</p>
+<p><b>Stutter across effects?</b> Compare Preview with the test signal and your mic. For gaps on send, stop audio and try Stable. It buffers more audio and adds delay. Use Fast if playback stays smooth.</p>
 <h3>Device formats</h3>
 {#each session.devices as device}
   <details>
@@ -68,6 +81,7 @@
   .facts span { color: var(--secondary); font-size: 13px; }
   .facts strong { font-weight: 600; font-variant-numeric: tabular-nums; }
   p { font-size: 13px; color: var(--secondary); }
+  .alert { color: var(--burnt); padding: 10px 12px; border-radius: 12px; background: #ffead7; }
   table { font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; width: 100%; margin-bottom: 14px; table-layout: fixed; }
   th { font-weight: 500; color: var(--secondary); }
   td:first-child, th:first-child { text-align: left; }

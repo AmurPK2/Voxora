@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import Activity from '@lucide/svelte/icons/activity';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import CircleHelp from '@lucide/svelte/icons/circle-help';
   import Headphones from '@lucide/svelte/icons/headphones';
   import Play from '@lucide/svelte/icons/play';
@@ -20,24 +21,27 @@
   import Routing from './Routing.svelte';
   import Details from './Details.svelte';
   import Soundboard from './Soundboard.svelte';
+  import VoiceTest from './VoiceTest.svelte';
 
   let { engine }: { engine: Engine } = $props();
   const session = new Session(untrack(() => engine));
+  let importing = $state(false);
   let stats = $derived(session.snapshot?.stats);
   let muted = $derived(!!session.snapshot?.controls.muted);
+  let gaps = $derived(session.running && (stats?.underruns ?? 0) > 0);
   let problem = $derived(routeProblem(session.devices, session.route));
-  let previewProblem = $derived(routeProblem(session.devices, { ...session.route, send: null }));
-  let unavailable = $derived(!session.snapshot || session.disconnected || !!session.busy || !session.active);
+  let previewProblem = $derived(routeProblem(session.devices, { ...session.route, send: null }) ||
+    (!session.monitoring ? 'Turn on Hear myself to preview.' : null));
+  let unavailable = $derived(!session.snapshot || session.disconnected || !!session.busy || !session.active || importing);
   let output = $derived(session.devices.find(d => d.id === session.route.send && !d.input)?.name ?? '');
   let destination = $derived(session.preview ? session.devices.find(d => d.id === session.route.monitor && !d.input)?.name : output);
   let status = $derived(session.disconnected ? 'Audio state unknown' : session.busy || (!session.snapshot ? 'Connecting' :
     session.running ? session.preview ? 'Private preview' : muted ? 'Send muted' : 'Sending' : 'Stopped'));
   let dialog: HTMLDialogElement;
-  type Panel = 'Setup guide' | 'Diagnostics' | 'Check output' | 'Use bypass?' | 'Lower intensity?' | 'Soundboard';
+  type Panel = 'Setup guide' | 'Diagnostics' | 'Check output' | 'Change effect?' | 'Lower intensity?' | 'Soundboard' | 'Unmute send?' | 'Voice test';
   let panel = $state<Panel>('Setup guide');
   let levels = $state<number[]>(Array(8).fill(.5));
   let filePicker = $state<HTMLInputElement>();
-  let importing = $state(false);
   let importMessage = $state('');
   let importError = $state('');
   let warning = $state('');
@@ -63,13 +67,23 @@
     panel = name;
     warning = message;
     accept = action;
+    dialog.querySelector('.body')?.scrollTo?.(0, 0);
     dialog.showModal();
+  }
+
+  function voiceWarning(effect: string, intensity: number) {
+    if (effect === 'bypass') return 'Bypass sends your unmodified microphone.';
+    const messages = [];
+    if (effect === 'clean') messages.push('Clear speech stays close to your own voice. Other callers may recognize you.');
+    if (intensity < .2) messages.push('Below 20% intensity your voice may sound unmodified.');
+    return messages.join(' ');
   }
 
   function select(id: string) {
     if (id === session.controls.effect) return;
-    if (id === 'bypass' && micLive) {
-      show('Use bypass?', 'Bypass sends your unmodified microphone to ' + output + '.',
+    const risk = voiceWarning(id, session.controls.intensity);
+    if (micLive && risk) {
+      show('Change effect?', risk + ' Your send output is ' + output + '.',
         () => session.change({ effect: id }));
       return;
     }
@@ -78,7 +92,7 @@
 
   function adjust(intensity: number) {
     if (micLive && session.controls.intensity >= .2 && intensity < .2) {
-      show('Lower intensity?', 'Below 20%, your voice may sound unmodified to the listener.',
+      show('Lower intensity?', voiceWarning(session.controls.effect, intensity),
         () => session.change({ intensity }));
       return false;
     }
@@ -89,11 +103,16 @@
   function start() {
     const warnings = [];
     if (!expectedInput(output)) warnings.push('Voxora cannot verify this virtual cable. A speaker may cause feedback.');
-    if (session.route.input && (session.controls.effect === 'bypass' || session.controls.intensity < .2)) {
-      warnings.push('This setting may expose your unmodified voice.');
-    }
+    const risk = voiceWarning(session.controls.effect, session.controls.intensity);
+    if (session.route.input && risk) warnings.push(risk);
     if (warnings.length) show('Check output', warnings.join(' ') + ' Send to ' + output + '?', () => session.start(false));
     else void session.start(false);
+  }
+
+  function toggleMute() {
+    const risk = voiceWarning(session.controls.effect, session.controls.intensity);
+    if (muted && micLive && risk) show('Unmute send?', risk, () => session.change({ muted: false }));
+    else void session.change({ muted: !muted });
   }
 
   function emergencyStop(event: KeyboardEvent) {
@@ -110,15 +129,19 @@
 <main>
   <header>
     <div class="brand"><img src={logo} alt="" />Voxora</div>
-    <small>3.0 · Aurora · Alpha</small>
-    <button class="pill glass" onclick={() => show('Soundboard')}><Grid2X2 size={17} /> Soundboard</button>
+    <small>3.0 · Alpha 2</small>
+    <button class="pill glass soundboard" onclick={() => show('Soundboard')}><Grid2X2 size={17} /> Soundboard</button>
     <button class="pill glass" onclick={() => show('Setup guide')}><CircleHelp size={17} /> Setup guide</button>
-    <button class="pill glass" onclick={() => show('Diagnostics')}><Activity size={17} /> Diagnostics</button>
+    <button class={['pill glass', { gaps }]} aria-label="Diagnostics" onclick={() => show('Diagnostics')}>
+      {#if gaps}<TriangleAlert size={17} />{:else}<Activity size={17} />{/if}
+      Diagnostics
+      {#if gaps}<span role="status">Audio gaps</span>{/if}
+    </button>
   </header>
 
   <div class="workspace">
     <Library {session} {select} {adjust} />
-    <Routing {session} />
+    <Routing {session} openTest={() => show('Voice test')} />
   </div>
 
   {#if session.failure || stats?.error || session.disconnected}
@@ -127,7 +150,7 @@
   <footer class="glass">
     <div class="status">
       <strong aria-live="polite"><i class={{ active: session.running }}></i>{status}</strong>
-      <p title={session.running ? destination : undefined}>{session.running ? destination || 'Device unavailable' : problem ||
+      <p title={session.running ? destination : undefined}>{session.running ? destination || 'Device unavailable' : problem || (!session.route.send && previewProblem) ||
         (session.route.input ? 'Mic starts on request' : 'Test signal · Mic off')}</p>
     </div>
     <div class="meters">
@@ -139,7 +162,7 @@
       {#if session.running || session.disconnected}
         {#if !session.preview && session.running}
           <button class="pill glass" disabled={!!session.busy || session.disconnected}
-            title="Mute send only. Headphones keep playing." onclick={() => session.change({ muted: !muted })}>
+            title="Mute send only. Headphones keep playing." onclick={toggleMute}>
             {#if muted}<Mic size={17}/> Unmute{:else}<MicOff size={17}/> Mute send{/if}
           </button>
         {/if}
@@ -165,6 +188,16 @@
   </div>
   <div class="body">
   {#if panel === 'Setup guide'}
+    <p><b>DSP only · No AI.</b> Clear speech keeps your voice recognizable. Radio adds a walkie-talkie sound. AI voices such as Skye and Yomi currently require Voxora 2.4.</p>
+    <ol>
+      <li>Select <b>Headphones</b> at low volume. Press <b>Preview</b> to hear a test signal without starting your mic. Open <b>Soundboard</b> at the top for clips.</li>
+      <li>Press <b>Stop all</b>, choose a physical microphone under <b>Input</b>, turn on <b>Hear myself</b> and press <b>Preview</b> for live monitoring. In <b>Voice test</b>, press <b>Record 5 s</b>, then <b>Play back</b> to hear a private take.</li>
+      <li>Stop preview. Select a virtual cable under <b>Send to</b>. For VB-CABLE, choose <b>CABLE Input</b> here and <b>CABLE Output</b> in Discord's Voice &amp; Video settings.</li>
+      <li>Press <b>Start send</b>. Ask a listener to check clarity. The local meters cannot verify what reaches a call.</li>
+    </ol>
+    <p>For <b>HitPaw</b>, send to Line (HitPaw Virtual Audio) and select Microphone (HitPaw Virtual Audio) in your call. For <b>SteelSeries Sonar</b>, use Sonar – Microphone at both ends. Disable duplicate microphone feeds in the mixer.</p>
+    <p><b>Mute send</b> keeps headphones active. <b>Stop all</b> ends both outputs. Press Ctrl+Shift+X with Voxora focused for an emergency stop.</p>
+    <p>For echo, stutter or delay, open <b>Diagnostics</b>. Missing cable? Set up a virtual device separately, then refresh Audio routing. Voxora leaves system defaults unchanged.</p>
     <section class="import" aria-label="Voxora 2.4 settings">
       <button class="pill glass" disabled={session.running || unavailable || importing} onclick={() => filePicker?.click()}>
         <FileInput size={16} /> Import 2.4 settings
@@ -179,20 +212,12 @@
       {#if importMessage}<small role="status">{importMessage}</small>{/if}
       {#if importError}<small class="error" role="alert">{importError}</small>{/if}
     </section>
-    <ol>
-      <li>Select <b>Headphones</b> at low volume. Press <b>Preview</b> to hear a test signal without starting your mic.</li>
-      <li>Press <b>Stop all</b>, choose a physical microphone under <b>Input</b> and preview your effect. Keep the mic away from speakers.</li>
-      <li>Stop preview. Select a virtual cable under <b>Send to</b>. For VB-CABLE, choose <b>CABLE Input</b> here and <b>CABLE Output</b> in Discord's Voice &amp; Video settings.</li>
-      <li>Press <b>Start send</b>. Ask a listener to check clarity. The local meters cannot verify what reaches a call.</li>
-    </ol>
-    <p>For <b>HitPaw</b>, send to Line (HitPaw Virtual Audio) and select Microphone (HitPaw Virtual Audio) in your call. For <b>SteelSeries Sonar</b>, use Sonar – Microphone at both ends. Disable duplicate microphone feeds in the mixer.</p>
-    <p><b>Mute send</b> keeps headphones active. <b>Stop all</b> ends both outputs. Press Ctrl+Shift+X with Voxora focused for an emergency stop.</p>
-    <p>Missing cable? Set up a virtual device separately, then refresh Audio routing. For gaps, try Stable before restarting. Voxora leaves system defaults unchanged.</p>
-    <p>This alpha uses local effects. AI voices are unavailable.</p>
   {:else if panel === 'Diagnostics'}
     <Details {session} />
   {:else if panel === 'Soundboard'}
     <Soundboard {session} {engine} bind:levels />
+  {:else if panel === 'Voice test'}
+    <VoiceTest {session} />
   {:else}
     <p>{warning}</p>
     <div class="confirmation">
@@ -202,7 +227,7 @@
   {/if}
   </div>
   <div class="credit">
-    <small>Voxora 3.0 · Aurora · @AmurPK2</small>
+    <small>Voxora 3.0 · Alpha 2 · Aurora · @AmurPK2</small>
     {#if session.running || session.disconnected}
       <button class="pill glass" disabled={!!session.busy} onclick={() => { dialog.close(); void session.stop(); }}>Stop all</button>
     {/if}

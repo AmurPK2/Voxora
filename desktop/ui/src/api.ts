@@ -30,6 +30,8 @@ export interface Controls {
   muted: boolean;
 }
 
+export type ReviewAction = 'record' | 'play' | 'clear';
+
 export interface Stats {
   inputPeak: number;
   sendPeak: number;
@@ -43,6 +45,8 @@ export interface Stats {
   monitorDriftPpm: number;
   callbackMaxUs: number;
   deadlineMisses: number;
+  reviewState: 'empty' | 'recording' | 'ready' | 'playing';
+  reviewMs: number;
   error: string | null;
 }
 
@@ -66,6 +70,8 @@ export interface Engine {
   snapshot(): Promise<Snapshot>;
   start(route: Route, controls: Controls): Promise<Snapshot>;
   setControls(controls: Controls): Promise<Snapshot>;
+  setMonitor(id: string | null): Promise<Snapshot>;
+  review(action: ReviewAction): Promise<Snapshot>;
   stop(): Promise<Snapshot>;
   pads(): Promise<string[]>;
   playPad(index: number, gain: number): Promise<null>;
@@ -86,6 +92,8 @@ export const backend: Engine = {
   snapshot: () => call('snapshot'),
   start: (route, controls) => call('start', { route, controls }),
   setControls: controls => call('set_controls', { controls }),
+  setMonitor: id => call('set_monitor', { id }),
+  review: action => call('review', { action }),
   stop: () => call('stop'),
   pads: () => call('pads'),
   playPad: (index, gain) => call('play_pad', { index, gain }),

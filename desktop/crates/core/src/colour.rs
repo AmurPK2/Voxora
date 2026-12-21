@@ -127,6 +127,7 @@ impl Colour {
             Radio | SpacePilot => &RADIO,
             Narrator => &[bell(190., 3.2, 0.8), bell(3100., -1.8, 0.9)],
             Conversational => &[bell(290., -3., 0.78), bell(3300., 4.5, 0.72)],
+            Clean => &[bell(330., -2.8, 0.95)],
             RadioHost => &[
                 bell(150., 3.7, 1.),
                 bell(435., -3., 1.),
@@ -189,6 +190,7 @@ impl Colour {
                 self.compress(y, 0.085, 0.55)
             }
             Conversational => cascade(&mut eq[..2], x),
+            Clean => eq[0].run(x),
             RadioHost => {
                 let y = cascade(&mut eq[..3], x);
                 0.26 * (5. * self.compress(y, 0.075, 0.68)).tanh()

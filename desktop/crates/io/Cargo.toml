@@ -1,6 +1,6 @@
 [package]
 name = "voxora-io"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 edition = "2024"
 publish = false
 
@@ -13,3 +13,6 @@ voxora-core = { path = "../core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "=0.18.2", features = ["pipewire"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }

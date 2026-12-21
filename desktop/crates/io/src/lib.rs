@@ -6,6 +6,10 @@
 mod backend;
 mod clips;
 mod pipeline;
+mod review;
+pub use review::{ReviewAction, ReviewState};
+#[cfg(windows)]
+mod scheduler;
 
 pub use backend::devices;
 use cpal::traits::StreamTrait;
@@ -56,6 +60,8 @@ pub struct Controls {
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
+    pub review_state: ReviewState,
+    pub review_ms: u32,
     pub input_peak: f32,
     pub send_peak: f32,
     pub monitor_peak: f32,
@@ -101,6 +107,9 @@ const PROCESSING: u8 = 3;
 
 #[derive(Default)]
 struct Shared {
+    review: review::Transport,
+    #[cfg(windows)]
+    wake: std::sync::OnceLock<thread::Thread>,
     stopped: AtomicBool,
     fault: AtomicU8,
     /// Odd generations are muted. Both edges invalidate previously queued send audio.
@@ -128,6 +137,7 @@ impl Shared {
     fn update(&self, controls: Controls) -> Result<(), String> {
         // Invalid edits must never prevent an emergency mute.
         if controls.muted && self.epoch.load(Acquire) & 1 == 0 {
+            self.review.clear();
             self.epoch.fetch_add(1, Release);
             self.clip_generation.fetch_add(1, Release);
             self.send.peak.store(0, Relaxed);
@@ -145,13 +155,16 @@ impl Shared {
             .ok_or("Unsupported voice. Select an installed effect.")?;
         let packed = (index as u64) << 32 | u64::from(controls.intensity.to_bits());
         let previous = self.preset.swap(packed, Release);
-        if effect != Effect::Bypass && Effect::ALL[(previous >> 32) as usize] == Effect::Bypass {
-            // Deliberately re-prime when leaving raw passthrough. Do not let
-            // buffered dry speech escape after selecting a processed voice.
+        let previous_effect = Effect::ALL[(previous >> 32) as usize];
+        if effect != previous_effect && matches!(previous_effect, Effect::Bypass | Effect::Clean) {
+            // Discard queued original or near-original speech at the switch.
             self.epoch.fetch_add(2, Release);
             self.send.peak.store(0, Relaxed);
         }
         self.send.gain.store(controls.gain.to_bits(), Release);
+        if controls.monitor_gain == 0.0 && read(&self.monitor.gain) != 0.0 {
+            self.review.clear();
+        }
         self.monitor
             .gain
             .store(controls.monitor_gain.to_bits(), Release);
@@ -162,7 +175,10 @@ impl Shared {
     }
 
     fn snapshot(&self) -> Stats {
+        let (review_state, review_ms) = self.review.snapshot();
         Stats {
+            review_state,
+            review_ms,
             input_peak: read(&self.input.peak),
             send_peak: if self.epoch.load(Acquire) & 1 == 0 { read(&self.send.peak) } else { 0.0 },
             monitor_peak: read(&self.monitor.peak),
@@ -187,6 +203,7 @@ impl Shared {
 }
 
 pub struct Session {
+    monitor: Option<pipeline::MonitorControl>,
     shared: Arc<Shared>,
     clips: clips::Sender,
     streams: Vec<cpal::Stream>,
@@ -197,16 +214,26 @@ impl Session {
     pub fn start(route: Route, controls: Controls) -> Result<Self, String> {
         let state = Arc::new(Shared::default());
         state.update(controls)?;
-        let (streams, mut worker) = backend::prepare(route, &state)?;
+        let (mut streams, mut worker) = backend::prepare(route.clone(), &state)?;
+        // The backend orders streams as send, optional headphones, optional mic.
+        // A preview-only session keeps its headphones as the main output.
+        let monitor = route.send.map(|id| {
+            let stream = route.monitor.as_ref().map(|_| streams.remove(1));
+            worker.monitor_control(id, route.monitor, stream)
+        });
         let (clips, player) = clips::channel();
         worker.clips = Some(player);
         let mut session = Self {
+            monitor,
             shared: state.clone(),
             clips,
             streams,
             worker: None,
         };
         // Open the outgoing route before capture. A failed start drops all streams.
+        if let Some(monitor) = &session.monitor {
+            monitor.start()?;
+        }
         for stream in &session.streams {
             stream
                 .play()
@@ -216,6 +243,8 @@ impl Session {
             thread::Builder::new()
                 .name("voxora-dsp".into())
                 .spawn(move || {
+                    #[cfg(windows)]
+                    let _task = scheduler::AudioTask::enter();
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(&state)))
                         .is_err()
                     {
@@ -229,6 +258,27 @@ impl Session {
 
     pub fn set_controls(&mut self, controls: Controls) -> Result<(), String> {
         self.shared.update(controls)
+    }
+
+    pub fn set_monitor(&mut self, id: Option<String>) -> Result<(), String> {
+        self.monitor
+            .as_mut()
+            .ok_or("Stop preview before changing headphones.")?
+            .replace(id, &self.shared)
+    }
+
+    pub fn review(&mut self, action: ReviewAction) -> Result<(), String> {
+        if !matches!(action, ReviewAction::Clear) {
+            if self.monitor.as_mut().is_some_and(|m| !m.ready())
+                || read(&self.shared.monitor.gain) <= 0.
+            {
+                return Err("Select headphones and turn on Hear myself first.".into());
+            }
+            if !self.shared.running() || self.shared.epoch.load(Acquire) & 1 != 0 {
+                return Err("The voice test requires a running, unmuted session.".into());
+            }
+        }
+        self.shared.review.command(action)
     }
 
     /// Trigger a predecoded 48 kHz mono clip. A new pad replaces the current one.
@@ -249,6 +299,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Release);
+        self.monitor = None;
         self.streams.clear();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();

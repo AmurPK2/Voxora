@@ -15,7 +15,11 @@ main { position: relative; max-width: 1580px; margin: auto; display: flex; flex-
 header, .brand, .actions, .title { display: flex; align-items: center; gap: 12px; }
 .brand { font-weight: 650; font-size: 26px; letter-spacing: -.05em; gap: 9px; }
 .brand img { width: 36px; }
-header small { margin-right: auto; }
+header small { margin-right: auto; white-space: nowrap; }
+header .pill { flex-shrink: 0; white-space: nowrap; }
+header .soundboard { background: linear-gradient(120deg, #fff8f0, #ffdfc6); border-color: #fcb685b8; color: #863206; }
+header .gaps { background: #fff0e3; color: #892d06; border-color: #f7b37f; }
+header .gaps span { border-left: 1px solid #bc571e60; padding-left: 8px; font-size: 12px; }
 small { color: var(--secondary); }
 .glass, dialog {
   background: linear-gradient(132deg, #ffffffe0, #ffffff68); border: 1px solid #fffffff0;

@@ -8,6 +8,9 @@ import { expectedInput, routeProblem } from './routing';
 const devices: Device[] = [
   { id: 'mic', input: true, name: 'USB mic', backend: 'Test', formats: [] },
   { id: 'line', input: false, name: 'CABLE Input (VB-Audio Virtual Cable)', backend: 'Test', formats: [] },
+  { id: 'gaming', input: false, name: 'SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)', backend: 'Test', formats: [] },
+  { id: 'chat', input: false, name: 'SteelSeries Sonar - Chat (SteelSeries Sonar Virtual Audio Device)', backend: 'Test', formats: [] },
+  { id: 'virtual', input: false, name: 'SteelSeries Sonar - Microphone (SteelSeries Sonar Virtual Audio Device)', backend: 'Test', formats: [] },
   { id: 'phones', input: false, name: 'Headphones', backend: 'Test', formats: [] }
 ];
 
@@ -15,21 +18,28 @@ function fake() {
   let snap: Snapshot = {
     running: false,
     route: { input: null, send: null, monitor: null, stable: false },
-    controls: { effect: 'radio', gain: .8, monitorGain: .15, intensity: .8, muted: false },
+    controls: { effect: 'clean', gain: .8, monitorGain: .25, intensity: .8, muted: false },
     stats: {
       inputPeak: 0, sendPeak: 0, monitorPeak: 0, underruns: 0, overruns: 0, frames: 0, error: null,
-      sendQueueMs: 0, monitorQueueMs: 0, sendDriftPpm: 0, monitorDriftPpm: 0, callbackMaxUs: 0, deadlineMisses: 0
+      sendQueueMs: 0, monitorQueueMs: 0, sendDriftPpm: 0, monitorDriftPpm: 0, callbackMaxUs: 0, deadlineMisses: 0,
+      reviewState: 'empty', reviewMs: 0
     }
   };
   const engine: Engine = {
     devices: async () => devices,
     effects: async () => [
       { id: 'radio', name: 'Radio', description: 'Crunch', latencySamples: 0 },
+      { id: 'clean', name: 'Clear speech', description: 'Natural pitch', latencySamples: 0 },
       { id: 'bypass', name: 'Bypass', description: 'Unmodified', latencySamples: 0 }
     ],
-    snapshot: async () => snap,
+    // IPC deserializes new objects on each poll, even when Rust mutates one session.
+    snapshot: async () => ({ ...snap, stats: { ...snap.stats } }),
     start: async (route, controls) => snap = { ...snap, route, controls, running: true },
     setControls: async controls => snap = { ...snap, controls },
+    setMonitor: async monitor => snap = { ...snap, route: { ...snap.route, monitor },
+      stats: { ...snap.stats, reviewState: 'empty', reviewMs: 0 } },
+    review: async action => snap = { ...snap, stats: { ...snap.stats, reviewMs: 0,
+      reviewState: action === 'record' ? 'recording' : action === 'play' ? 'playing' : 'empty' } },
     stop: async () => snap = { ...snap, running: false },
     pads: async () => ['Bleep', 'Drumroll', 'Rimshot', 'Level up', 'Air horn', 'Crickets', 'Buzzer', 'Chime'],
     playPad: async () => null,
@@ -90,6 +100,114 @@ afterEach(async () => {
 });
 
 describe('Voxora controls', () => {
+  it('identifies Alpha 2 as DSP only and asks before sending recognizable speech', async () => {
+    const start = vi.spyOn(engine, 'start');
+    await open();
+    expect(document.querySelector('header')?.textContent).toContain('3.0 · Alpha 2');
+    expect(document.querySelector('.voice')?.textContent).toContain('DSP only · No AI');
+    expect(document.querySelector('.voice')?.textContent).toContain('Close to your own voice');
+    expect(document.querySelector('.choose')?.textContent).toContain('Clear speech');
+    expect(button('Radio').textContent).toContain('Walkie-talkie');
+    await select('Input', 'mic');
+    await select('Send to', 'line');
+    await click('Start send');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('recognize you');
+    await click('Cancel');
+    expect(start).not.toHaveBeenCalled();
+    await click('Radio');
+    await click('Start send');
+    await click('Clear speech');
+    expect((await engine.snapshot()).controls.effect).toBe('radio');
+    await click('Continue');
+    expect((await engine.snapshot()).controls.effect).toBe('clean');
+    await click('Mute send');
+    await click('Unmute');
+    expect((await engine.snapshot()).controls.muted).toBe(true);
+    await click('Continue');
+    expect((await engine.snapshot()).controls.muted).toBe(false);
+  });
+
+  it('can attach Sonar headphones and toggle live monitoring without restarting or changing the mic', async () => {
+    const start = vi.spyOn(engine, 'start');
+    const stop = vi.spyOn(engine, 'stop');
+    await open();
+    await select('Input', 'mic');
+    await select('Send to', 'line');
+    await click('Start send');
+    await click('Continue');
+    expect(document.querySelector<HTMLSelectElement>('select[aria-label="Input"]')?.disabled).toBe(true);
+    expect(document.querySelector<HTMLOptionElement>('select[aria-label="Headphones"] option[value="virtual"]')?.disabled).toBe(true);
+    await select('Headphones', 'gaming');
+    expect((await engine.snapshot()).route.monitor).toBe('gaming');
+    const gain = document.querySelector<HTMLInputElement>('.routing input[max="50"]')!;
+    gain.value = '35';
+    gain.dispatchEvent(new Event('input', { bubbles: true }));
+    await sync();
+    await click('Hear myself');
+    expect((await engine.snapshot()).controls.monitorGain).toBe(0);
+    expect((await engine.snapshot()).route.monitor).toBe('gaming');
+    await click('Hear myself');
+    expect((await engine.snapshot()).controls.monitorGain).toBe(.35);
+    await select('Headphones', 'chat');
+    expect((await engine.snapshot()).route).toEqual({input: 'mic', monitor: 'chat', send: 'line', stable: false});
+    await select('Headphones', '');
+    expect((await engine.snapshot()).route.monitor).toBeNull();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('records only by explicit action and only plays a ready take with a monitor', async () => {
+    const review = vi.spyOn(engine, 'review');
+    await open();
+    await click('Voice test');
+    expect(button('Record 5 s').disabled).toBe(true);
+    await click('Close');
+    await select('Headphones', 'phones');
+    await click('Preview');
+    expect(document.querySelector<HTMLSelectElement>('select[aria-label="Headphones"]')?.disabled).toBe(true);
+    await click('Voice test');
+    expect(review).not.toHaveBeenCalled();
+    await click('Record 5 s');
+    expect(review).toHaveBeenLastCalledWith('record');
+    expect(button('Play back').disabled).toBe(true);
+    const active = await engine.snapshot();
+    vi.spyOn(engine, 'snapshot').mockResolvedValueOnce({
+      ...active, stats: { ...active.stats, reviewState: 'ready', reviewMs: 5000 }
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    await click('Play back');
+    expect(review).toHaveBeenLastCalledWith('play');
+    await click('Clear');
+    expect(review).toHaveBeenLastCalledWith('clear');
+    expect(button('Play back').disabled).toBe(true);
+  });
+
+  it('discloses live send during voice tests and displays independent queue and effect delays', async () => {
+    await open();
+    await select('Input', 'mic');
+    await select('Send to', 'line');
+    await select('Headphones', 'phones');
+    await click('Start send');
+    await click('Continue');
+    await click('Voice test');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('microphone stays live');
+    await click('Close');
+    const active = await engine.snapshot();
+    vi.spyOn(engine, 'snapshot').mockResolvedValueOnce({
+      ...active, stats: { ...active.stats, underruns: 3, sendQueueMs: 34 }
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(button('Diagnostics').textContent).toContain('Audio gaps');
+    await click('Diagnostics');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('34.0 ms');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('Effect delay');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('try Stable');
+    await click('Close');
+    await click('Mute send');
+    await click('Voice test');
+    expect(button('Record 5 s').disabled).toBe(true);
+  });
+
   it('requires an active audio path and sends pad shortcuts only while the board is open', async () => {
     const play = vi.spyOn(engine, 'playPad');
     const stopPads = vi.spyOn(engine, 'stopPads');
@@ -192,7 +310,7 @@ describe('Voxora controls', () => {
     await click('Close');
     await click('Preview');
     expect(start).toHaveBeenCalledWith({input: 'mic', monitor: 'phones', send: null, stable: true},
-      expect.objectContaining({effect: 'radio', intensity: .4, monitorGain: .15}));
+      expect.objectContaining({effect: 'radio', intensity: .4, monitorGain: .25}));
     await click('Setup guide');
     expect(button('Import 2.4 settings').disabled).toBe(true);
   });
@@ -208,7 +326,7 @@ describe('Voxora controls', () => {
     await select('Headphones', 'phones');
     await click('Preview');
     expect(start).toHaveBeenCalledWith({ input: null, send: null, monitor: 'phones', stable: false },
-      expect.objectContaining({ effect: 'radio', monitorGain: .15, muted: false }));
+      expect.objectContaining({ effect: 'clean', monitorGain: .25, muted: false }));
     expect(document.body.textContent).toContain('Private preview');
     await vi.advanceTimersByTimeAsync(100);
     expect(snapshots.mock.calls.length).toBeGreaterThanOrEqual(3);
@@ -229,7 +347,7 @@ describe('Voxora controls', () => {
     await click('Favorite Bypass');
     await click('Show favorites only');
     expect(document.querySelectorAll('.tile')).toHaveLength(1);
-    expect(document.querySelector('h1')?.textContent).toContain('Radio');
+    expect(document.querySelector('h1')?.textContent).toContain('Clear speech');
     await click('Bypass');
     expect(document.querySelector('h1')?.textContent).toContain('Bypass');
   });
@@ -291,6 +409,7 @@ describe('Voxora controls', () => {
     await select('Input', 'mic');
     await select('Send to', 'line');
     await click('Start send');
+    await click('Continue');
     const level = document.querySelector<HTMLInputElement>('.voice input[type="range"]')!;
     level.valueAsNumber = 0;
     level.dispatchEvent(new Event('input', { bubbles: true }));

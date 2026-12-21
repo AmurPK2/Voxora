@@ -29,6 +29,23 @@ The first nine effects after bypass use the English labels from the 2.4 studio. 
 | Spectral double | Mixes in a continuously drifting 16–27 ms copy |
 | Synth vocoder | Transfers 12 speech-band envelopes to a three-note sawtooth carrier |
 | Space pilot | Combines radio filtering, 47 Hz modulation and a short negative-feedback delay |
+| Clear speech | Preserves pitch, removes rumble below 46 Hz and gently reduces boxiness around 330 Hz |
+
+### Clear speech for calls
+
+Choose `clean` when you want your natural voice. A fixed 46 Hz high-pass filter protects the lower register. Intensity adjusts a broad 330 Hz cut with Q 0.95, reaching −2.8 dB at full strength. Below 0.72 peak the signal stays linear, with a soft knee limiting stronger peaks to 0.89 before any external gain or mixing. This path has no automatic gain, pitch shift, formant shift, delay tap or lookahead. Switching to it clears the input gain and avoids crossfading delayed effects into speech.
+
+To reproduce the software measurements, run `cargo test --locked -p voxora-core clean_ -- --nocapture --test-threads=1`. Steady 0.12-amplitude tones measured the following changes at 80% intensity on Windows x64.
+
+| Frequency | Clear speech | Bright conversation |
+|---|---:|---:|
+| 74 Hz | −0.74 dB | −2.32 dB |
+| 330 Hz | −2.17 dB | −2.20 dB |
+| 1 kHz | −0.31 dB | +0.19 dB |
+| 3.3 kHz | −0.03 dB | +3.65 dB |
+| 6.8 kHz | −0.01 dB | +1.38 dB |
+
+The 1 kHz tone at amplitude 0.0005 measured −0.31 dB with Clear speech and +12.27 dB with Bright conversation. Short, high-passed synthetic noise bursts measured −0.002 dB with Clear speech. These are isolated mono processor tests. If calls still sound hollow, compare the same signal before routing, at the virtual microphone reader and at the receiver. The mono processor cannot correct cancellation that already occurred between microphone channels or a second copy mixed elsewhere.
 
 `Effect::latency_samples()` counts shifter buffering only. The shifter uses a 2,160-sample window and a 240-sample update interval. Its nominal latency is 45 ms before queueing, device I/O, creative delays or routing. Equal-latency switches crossfade the two colour chains over one block while sharing shifter state. Switching latency classes tapers the boundary over two milliseconds and can leave a short gap while the shifter fills. Selecting bypass takes effect immediately. Call `reset()` on discontinuity or before resuming a muted sender. Also invalidate queues and resampler state in the I/O layer.
 

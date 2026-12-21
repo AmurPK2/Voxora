@@ -1,0 +1,14 @@
+[package]
+name = "voxora-ai"
+version = "3.0.0-alpha.3"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sha2 = "=0.11.3"
+voxora-core = { path = "../core" }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+vst3 = "=0.3.0"
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

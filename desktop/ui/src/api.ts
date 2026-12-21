@@ -15,6 +15,20 @@ export interface Effect {
   latencySamples: number;
 }
 
+export interface AiVoice extends Effect {
+  bank: string;
+  speaker: number;
+  group: string;
+  available: boolean;
+  targetHz: number;
+}
+
+export interface AiCatalog {
+  voices: AiVoice[];
+  message: string;
+  credits: string;
+}
+
 export interface Route {
   input: string | null;
   send: string | null;
@@ -24,6 +38,7 @@ export interface Route {
 
 export interface Controls {
   effect: string;
+  inputHz?: number;
   intensity: number;
   gain: number;
   monitorGain: number;
@@ -45,8 +60,11 @@ export interface Stats {
   monitorDriftPpm: number;
   callbackMaxUs: number;
   deadlineMisses: number;
+  aiMaxUs?: number;
+  aiMisses?: number;
   reviewState: 'empty' | 'recording' | 'ready' | 'playing';
   reviewMs: number;
+  reviewPitchHz?: number | null;
   error: string | null;
 }
 
@@ -67,6 +85,8 @@ export interface ImportedSettings {
 export interface Engine {
   devices(): Promise<Device[]>;
   effects(): Promise<Effect[]>;
+  aiVoices(): Promise<AiCatalog>;
+  locateVoices(): Promise<AiCatalog | null>;
   snapshot(): Promise<Snapshot>;
   start(route: Route, controls: Controls): Promise<Snapshot>;
   setControls(controls: Controls): Promise<Snapshot>;
@@ -89,6 +109,8 @@ function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
 export const backend: Engine = {
   devices: () => call('devices'),
   effects: () => call('effects'),
+  aiVoices: () => call('ai_voices'),
+  locateVoices: () => call('locate_voices'),
   snapshot: () => call('snapshot'),
   start: (route, controls) => call('start', { route, controls }),
   setControls: controls => call('set_controls', { controls }),

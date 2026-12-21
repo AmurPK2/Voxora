@@ -1,15 +1,32 @@
-# Voxora 3.0 Aurora • Windows alpha 2
+# Voxora 3.0 Aurora • Windows alpha 3
 
-This branch continues Voxora 2.4.0 at `0cfcd58`. Everything required by the reference build remains at the repository root. The Rust engine, Tauri 2 shell, Svelte 5 frontend and headless runner live here while the migration is underway. Keep 2.4 installed for AI voices and full personal tuning. Avoid sending from both versions at once.
+This branch continues Voxora 2.4.0 at `0cfcd58`. The reference build remains at the repository root. The Rust engine, Tauri 2 shell, Svelte 5 frontend and headless runner live here. Keep 2.4 installed if you use its optional voice packs. Close its audio session before sending from 3.0.
 
 ## Try it without a microphone
 
 In the extracted Windows x64 package, keep `WebView2Loader.dll` next to `Voxora.exe`. Open **Voxora.exe**. The WebView2 runtime must be installed. All on-device DSP is local. No account, Python, web server or model download is needed.
 
-1. Leave **Input** on **Test signal** and **Send to** empty. Select headphones, make sure **Hear myself** is on at a low volume, then press **Preview**. Start with **Clear speech** and compare **Deep** and **Bypass**. Clear speech preserves your pitch and sounds close to your own voice. All 3.0 effects use local DSP. AI voices are available in 2.4.
+1. Leave **Input** on **Test signal** and **Send to** empty. Select headphones, make sure **Hear myself** is on at a low volume, then press **Preview**. Start with **Clear speech** and compare **Deep** and **Bypass**. Clear speech preserves your pitch and sounds close to your own voice. **Effects** and **AI voices** have separate tabs.
 2. Open **Soundboard** at the top. Use keys 1–8 inside that window. Each pad has a volume and a local WAV, MP3 or FLAC picker. Only the first 20 seconds of files up to 24 MiB are decoded. A new clip replaces the previous one. Custom clips last until exit.
 3. **Stop all** ends capture, send and monitor. Ctrl+Shift+X works with Voxora focused. If you want to speak, explicitly choose your mic and try **Preview** again. Never monitor a microphone through nearby speakers.
 4. Optional, with audio stopped, use **Setup guide → Import 2.4 settings** and select the old `valg.json`. This imports the last compatible effect, its intensity, monitor gain capped at 50% and the send buffer into the current session. Mic, cable, system preferences, AI, profile, pitch and EQ stay untouched. Favorites persist separately in the 3.0 WebView.
+
+## Use your 2.4 AI voices
+
+On **Windows x64**, open **AI voices**. If your packs are missing, stop audio and choose **Locate 2.4**. Select the existing Voxora folder containing both `plugins` and `model`. The app checks the original Beatrice 2.0.0-rc.3 plugin and eight banks against the [2.4 manifest](../scripts/voices.py). It remembers only the folder location in its local app data. A missing or modified bank disables the affected voices. Restoring the original files and selecting the folder again rechecks them.
+
+| Tab | Actual model speakers |
+| --- | --- |
+| Studio | Lina, Maëlle, Skye, Zoé, Ida, Mira, Ella, Nora |
+| Anime | Hitsugi, Kurage, Ohoshi, Tsukuyomi, Yomi, Mahiro, Shigure, Yui |
+
+1. Select a voice, your microphone and physical headphones. Turn on **Hear myself** at a low volume. Press **Preview**.
+2. Choose **Measure pitch → Record 5 s** and speak normally for five seconds. The estimate uses your mic before conversion. **Play back** lets you hear the converted voice. If the measured value differs from your setting, choose **Use … Hz** to apply it. Reloading the voice clears the take. The pitch setting stays active across voices for this session.
+3. Listen again and adjust **Clarity**. This affects converted audio only. If detection is unreliable, try a longer continuous phrase within the five seconds or adjust **Your natural pitch** manually. Stop preview before sending.
+
+Only private AI microphone preview measures pitch. No measurement runs while sending, playing a test signal or using DSP. The processor runs locally on the CPU. Each new voice is verified and warmed up in the background. One conversion feeds both outputs. After unmuting, Voxora withholds the first 150 ms of converted speech from the send output to clear buffered speech. If loading or processing fails, the app stops the route. Avoid selecting a separate physical mic in your call app.
+
+No model, plugin, recording or private folder path is distributed with the alpha. The portable app can read a local, unbundled `voice-root.txt` beside the executable containing an absolute 2.4 path. The CLI also accepts `VOXORA_24_ROOT`. **Credits & terms** and [Stemmer.txt](../Stemmer.txt) describe personal-use and attribution requirements. Keep the original model cards and notices. Linux and macOS retain the DSP path.
 
 ## Hear your own voice
 
@@ -89,5 +106,20 @@ cargo build --locked --release -p voxora-io --example virtual_reader
 ```
 
 Match the effect ID at both ends. The reader checks 6–60 seconds of level windows in memory for the synthetic amplitude pattern. It does not retain a recording or measure one-way delay. Type `status`, `mute`, `unmute`, `effect deep`, then `stop` in terminal 1. An explicit mic preview looks like `voxora-cli live --mic '<physical-ID>' --monitor '<headphone-ID>' --effect radio`. The sender stops on EOF.
+
+## Reproduce the AI tests
+
+Run these from `desktop` on Windows x64 with a complete local 2.4 installation. Replace the example path with its root folder. These commands use generated samples and do not open audio devices.
+
+```powershell
+$env:VOXORA_24_ROOT = 'D:\Voxora'
+.\target\release\voxora-cli.exe voices
+cargo test --locked --release -p voxora-ai --all-targets -- --include-ignored
+cargo run --locked --release -p voxora-ai --example benchmark -- all 4
+cargo run --locked --release -p voxora-ai --example benchmark -- ai:skye 60
+cargo run --locked --release -p voxora-ai --example benchmark -- ai:yomi 60
+```
+
+For a local cable check, reuse the two-client procedure above with `--effect ai:skye` or `--effect ai:yomi` on **both** ends. Set the same root in each terminal and leave the default input pitch at 125 Hz. The reader computes the expected pattern through a second, independent model instance before opening the specified virtual capture endpoint. No AI assets are needed for the regular DSP tests.
 
 See [PROGRESS.md](PROGRESS.md) for measured results, limitations and the next tests.

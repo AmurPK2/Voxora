@@ -32,13 +32,13 @@
   let problem = $derived(routeProblem(session.devices, session.route));
   let previewProblem = $derived(routeProblem(session.devices, { ...session.route, send: null }) ||
     (!session.monitoring ? 'Turn on Hear myself to preview.' : null));
-  let unavailable = $derived(!session.snapshot || session.disconnected || !!session.busy || !session.active || importing);
+  let unavailable = $derived(!session.snapshot || session.disconnected || !!session.busy || !session.canStart || importing);
   let output = $derived(session.devices.find(d => d.id === session.route.send && !d.input)?.name ?? '');
   let destination = $derived(session.preview ? session.devices.find(d => d.id === session.route.monitor && !d.input)?.name : output);
   let status = $derived(session.disconnected ? 'Audio state unknown' : session.busy || (!session.snapshot ? 'Connecting' :
     session.running ? session.preview ? 'Private preview' : muted ? 'Send muted' : 'Sending' : 'Stopped'));
   let dialog: HTMLDialogElement;
-  type Panel = 'Setup guide' | 'Diagnostics' | 'Check output' | 'Change effect?' | 'Lower intensity?' | 'Soundboard' | 'Unmute send?' | 'Voice test';
+  type Panel = 'Setup guide' | 'Diagnostics' | 'Check output' | 'Change effect?' | 'Lower intensity?' | 'Soundboard' | 'Unmute send?' | 'Voice test' | 'Credits & terms';
   let panel = $state<Panel>('Setup guide');
   let levels = $state<number[]>(Array(8).fill(.5));
   let filePicker = $state<HTMLInputElement>();
@@ -72,6 +72,7 @@
   }
 
   function voiceWarning(effect: string, intensity: number) {
+    if (effect.startsWith('ai:')) return '';
     if (effect === 'bypass') return 'Bypass sends your unmodified microphone.';
     const messages = [];
     if (effect === 'clean') messages.push('Clear speech stays close to your own voice. Other callers may recognize you.');
@@ -129,7 +130,7 @@
 <main>
   <header>
     <div class="brand"><img src={logo} alt="" />Voxora</div>
-    <small>3.0 · Alpha 2</small>
+    <small>3.0 · Alpha 3</small>
     <button class="pill glass soundboard" onclick={() => show('Soundboard')}><Grid2X2 size={17} /> Soundboard</button>
     <button class="pill glass" onclick={() => show('Setup guide')}><CircleHelp size={17} /> Setup guide</button>
     <button class={['pill glass', { gaps }]} aria-label="Diagnostics" onclick={() => show('Diagnostics')}>
@@ -140,7 +141,7 @@
   </header>
 
   <div class="workspace">
-    <Library {session} {select} {adjust} />
+    <Library {session} {select} {adjust} credits={() => show('Credits & terms')} openTest={() => show('Voice test')} />
     <Routing {session} openTest={() => show('Voice test')} />
   </div>
 
@@ -188,7 +189,9 @@
   </div>
   <div class="body">
   {#if panel === 'Setup guide'}
-    <p><b>DSP only · No AI.</b> Clear speech keeps your voice recognizable. Radio adds a walkie-talkie sound. AI voices such as Skye and Yomi currently require Voxora 2.4.</p>
+    <p><b>Effects</b> work without AI. Clear speech keeps your voice recognizable. Radio adds a walkie-talkie sound.</p>
+    <p><b>AI voices</b> use compatible local Beatrice files. While stopped, choose <b>Locate 2.4</b> and select the Voxora folder containing <b>model</b> and <b>plugins</b>. No models are downloaded. Check <b>Credits &amp; terms</b> before use.</p>
+    <p>To tune an AI voice, select your microphone and headphones, then start <b>Preview</b>. Choose <b>Measure pitch</b>, press <b>Record 5 s</b> and speak normally. Press <b>Use</b> to apply the suggested frequency and clear the take. You can also adjust <b>Your natural pitch</b> manually. <b>Clarity</b> adjusts the converted sound without mixing in your raw mic.</p>
     <ol>
       <li>Select <b>Headphones</b> at low volume. Press <b>Preview</b> to hear a test signal without starting your mic. Open <b>Soundboard</b> at the top for clips.</li>
       <li>Press <b>Stop all</b>, choose a physical microphone under <b>Input</b>, turn on <b>Hear myself</b> and press <b>Preview</b> for live monitoring. In <b>Voice test</b>, press <b>Record 5 s</b>, then <b>Play back</b> to hear a private take.</li>
@@ -207,7 +210,7 @@
       <small>
         {session.running ? 'Stop audio to import.' : 'Choose valg.json up to 256 KiB.'}
         The effect, intensity, monitor level (up to 50%) and send buffer apply for this session only.
-        AI voices, EQ and other settings stay in 2.4. Audio devices stay unchanged.
+        Locate AI voices separately. EQ and device settings stay unchanged.
       </small>
       {#if importMessage}<small role="status">{importMessage}</small>{/if}
       {#if importError}<small class="error" role="alert">{importError}</small>{/if}
@@ -218,6 +221,11 @@
     <Soundboard {session} {engine} bind:levels />
   {:else if panel === 'Voice test'}
     <VoiceTest {session} />
+  {:else if panel === 'Credits & terms'}
+    <p><b>{session.availableVoices} of {session.catalog.voices.length} AI voices available</b></p>
+    <p>{session.catalogError || session.catalog.message}</p>
+    <p>Each model has separate terms. Anime voices are for personal, non-commercial use only. Keep the credits and check the publisher’s terms before sharing recordings.</p>
+    <p class="licenses">{session.catalog.credits}</p>
   {:else}
     <p>{warning}</p>
     <div class="confirmation">
@@ -227,7 +235,7 @@
   {/if}
   </div>
   <div class="credit">
-    <small>Voxora 3.0 · Alpha 2 · Aurora · @AmurPK2</small>
+    <small>Voxora 3.0 · Alpha 3 · Aurora · @AmurPK2</small>
     {#if session.running || session.disconnected}
       <button class="pill glass" disabled={!!session.busy} onclick={() => { dialog.close(); void session.stop(); }}>Stop all</button>
     {/if}

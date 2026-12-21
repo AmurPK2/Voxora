@@ -2,14 +2,14 @@
 mod analysis;
 mod colour;
 mod effect;
-mod filter;
+pub mod filter;
 mod fixture;
 mod pads;
 mod stretch;
 #[cfg(test)]
 mod tests;
 
-pub use analysis::{Analysis, analyze};
+pub use analysis::{Analysis, PitchTracker, analyze};
 pub use effect::Effect;
 pub use fixture::Fixture;
 pub use pads::{PAD_NAMES, stock_clip};

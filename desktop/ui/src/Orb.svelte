@@ -5,7 +5,10 @@
     bypass: 210, feminine: 338, bright: 38, deep: 222, monster: 277, robot: 176,
     clean: 23, radio: 188, echo: 195, chipmunk: 42, trump: 13, narrator: 161, conversational: 260,
     'radio-host': 8, 'soft-studio': 210, announcer: 30, telephone: 190, intercom: 228,
-    'tiny-creature': 306, giant: 245, 'spectral-double': 173, vocoder: 320, 'space-pilot': 202
+    'tiny-creature': 306, giant: 245, 'spectral-double': 173, vocoder: 320, 'space-pilot': 202,
+    'ai:lina': 23, 'ai:maelle': 344, 'ai:skye': 258, 'ai:zoe': 204, 'ai:ida': 175, 'ai:mira': 36,
+    'ai:ella': 231, 'ai:nora': 319, 'ai:hitsugi': 9, 'ai:kurage': 183, 'ai:ohoshi': 41,
+    'ai:tsukuyomi': 256, 'ai:yomi': 331, 'ai:mahiro': 161, 'ai:shigure': 212, 'ai:yui': 284
   };
 </script>
 

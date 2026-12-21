@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, tick, unmount } from 'svelte';
 import App from './App.svelte';
 import { Session } from './session.svelte';
-import type { Device, Engine, Snapshot } from './api';
+import type { AiCatalog, Device, Engine, Snapshot } from './api';
 import { expectedInput, routeProblem } from './routing';
 
 const devices: Device[] = [
@@ -14,11 +14,24 @@ const devices: Device[] = [
   { id: 'phones', input: false, name: 'Headphones', backend: 'Test', formats: [] }
 ];
 
+const catalog: AiCatalog = {
+  voices: [
+    {id: 'ai:skye', name: 'Skye', description: 'Bright', latencySamples: 1680, bank: 'beatrice',
+      speaker: 10, group: 'Studio', available: true, targetHz: 202},
+    {id: 'ai:yomi', name: 'Yomi', description: 'Soft', latencySamples: 1680, bank: 'gokrack',
+      speaker: 0, group: 'Anime', available: true, targetHz: 217},
+    {id: 'ai:kurage', name: 'Kurage', description: 'Light', latencySamples: 1680, bank: 'kurage',
+      speaker: 0, group: 'Anime', available: false, targetHz: 226}
+  ],
+  message: 'One bank is missing',
+  credits: 'Kurage by yasyune'
+};
+
 function fake() {
   let snap: Snapshot = {
     running: false,
     route: { input: null, send: null, monitor: null, stable: false },
-    controls: { effect: 'clean', gain: .8, monitorGain: .25, intensity: .8, muted: false },
+    controls: { effect: 'clean', inputHz: 125, gain: .8, monitorGain: .25, intensity: .8, muted: false },
     stats: {
       inputPeak: 0, sendPeak: 0, monitorPeak: 0, underruns: 0, overruns: 0, frames: 0, error: null,
       sendQueueMs: 0, monitorQueueMs: 0, sendDriftPpm: 0, monitorDriftPpm: 0, callbackMaxUs: 0, deadlineMisses: 0,
@@ -26,6 +39,8 @@ function fake() {
     }
   };
   const engine: Engine = {
+    aiVoices: async () => catalog,
+    locateVoices: async () => null,
     devices: async () => devices,
     effects: async () => [
       { id: 'radio', name: 'Radio', description: 'Crunch', latencySamples: 0 },
@@ -35,7 +50,8 @@ function fake() {
     // IPC deserializes new objects on each poll, even when Rust mutates one session.
     snapshot: async () => ({ ...snap, stats: { ...snap.stats } }),
     start: async (route, controls) => snap = { ...snap, route, controls, running: true },
-    setControls: async controls => snap = { ...snap, controls },
+    setControls: async controls => snap = { ...snap, controls, stats: controls.inputHz === snap.controls.inputHz
+      ? snap.stats : { ...snap.stats, reviewState: 'empty', reviewMs: 0, reviewPitchHz: null } },
     setMonitor: async monitor => snap = { ...snap, route: { ...snap.route, monitor },
       stats: { ...snap.stats, reviewState: 'empty', reviewMs: 0 } },
     review: async action => snap = { ...snap, stats: { ...snap.stats, reviewMs: 0,
@@ -85,6 +101,14 @@ async function click(text: string) {
   await sync();
 }
 
+async function completeTake(reviewPitchHz: number | null) {
+  const active = await engine.snapshot();
+  vi.spyOn(engine, 'snapshot').mockResolvedValueOnce({
+    ...active, stats: { ...active.stats, reviewState: 'ready', reviewMs: 5000, reviewPitchHz }
+  });
+  await vi.advanceTimersByTimeAsync(60);
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
@@ -100,11 +124,11 @@ afterEach(async () => {
 });
 
 describe('Voxora controls', () => {
-  it('identifies Alpha 2 as DSP only and asks before sending recognizable speech', async () => {
+  it('identifies the selected DSP effect and asks before sending recognizable speech', async () => {
     const start = vi.spyOn(engine, 'start');
     await open();
-    expect(document.querySelector('header')?.textContent).toContain('3.0 · Alpha 2');
-    expect(document.querySelector('.voice')?.textContent).toContain('DSP only · No AI');
+    expect(document.querySelector('header')?.textContent).toContain('3.0 · Alpha 3');
+    expect(document.querySelector('.voice')?.textContent).toContain('DSP effect · No AI');
     expect(document.querySelector('.voice')?.textContent).toContain('Close to your own voice');
     expect(document.querySelector('.choose')?.textContent).toContain('Clear speech');
     expect(button('Radio').textContent).toContain('Walkie-talkie');
@@ -125,6 +149,92 @@ describe('Voxora controls', () => {
     expect((await engine.snapshot()).controls.muted).toBe(true);
     await click('Continue');
     expect((await engine.snapshot()).controls.muted).toBe(false);
+  });
+
+  it('browses local AI groups, searches and saves favorites without changing active processing', async () => {
+    const start = vi.spyOn(engine, 'start');
+    await open();
+    await click('AI voices');
+    expect(button('Kurage').disabled).toBe(true);
+    await click('Anime');
+    expect(document.querySelectorAll('.choose')).toHaveLength(2);
+    await click('Favorite Yomi');
+    await click('Show favorites only');
+    expect(document.querySelectorAll('.choose')).toHaveLength(1);
+    expect(document.querySelector('h1')?.textContent).toContain('Clear speech');
+    await click('Show favorites only');
+    const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = 'gokrack';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await sync();
+    await click('Yomi');
+    expect(document.querySelector('.voice')?.textContent).toContain('Personal use only');
+    await click('Credits & terms');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('Kurage by yasyune');
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('keeps effects working on discovery failure and locates optional voices only while stopped', async () => {
+    vi.spyOn(engine, 'aiVoices').mockRejectedValueOnce('Cannot read the voice folder');
+    const locate = vi.spyOn(engine, 'locateVoices').mockResolvedValueOnce(catalog);
+    await open();
+    await click('Radio');
+    await click('AI voices');
+    expect(document.body.textContent).toContain('Cannot read the voice folder');
+    await click('Locate 2.4');
+    expect(locate).toHaveBeenCalledOnce();
+    await click('Skye');
+    await select('Headphones', 'phones');
+    await click('Preview');
+    expect(button('Locate 2.4').disabled).toBe(true);
+    expect((await engine.snapshot()).controls).toMatchObject({effect: 'ai:skye', inputHz: 125});
+  });
+
+  it('changes speakers live without restarting or exposing unprocessed speech at low AI clarity', async () => {
+    const start = vi.spyOn(engine, 'start');
+    await open();
+    await select('Input', 'mic');
+    await select('Send to', 'line');
+    await click('AI voices');
+    await click('Skye');
+    await click('Start send');
+    for (const [label, value] of [['Your natural pitch', '97'], ['Clarity', '0']]) {
+      const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      input.value = value!;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (label === 'Your natural pitch') {
+        expect((await engine.snapshot()).controls.inputHz).toBe(125);
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      await sync();
+    }
+    expect(document.querySelector('dialog[open]')).toBeNull();
+    await click('Yomi');
+    expect((await engine.snapshot()).controls).toMatchObject({effect: 'ai:yomi', inputHz: 97, intensity: 0});
+    await click('Effects');
+    await click('Radio');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('unmodified');
+    await click('Cancel');
+    expect((await engine.snapshot()).controls.effect).toBe('ai:yomi');
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it('does not queue a mute behind slow AI preparation and ignores stale switch replies', async () => {
+    const session = new Session(engine);
+    const disconnect = session.connect();
+    await sync();
+    session.route.send = 'line';
+    await session.start(false);
+    const previous = await engine.snapshot();
+    let resolve!: (s: Snapshot) => void;
+    vi.spyOn(engine, 'setControls').mockReturnValue(new Promise(accept => resolve = accept));
+    const update = session.change({ effect: 'ai:skye' });
+    await session.change({ muted: true });
+    expect((await engine.snapshot()).running).toBe(false);
+    resolve(previous);
+    await update;
+    expect(session.running).toBe(false);
+    disconnect();
   });
 
   it('can attach Sonar headphones and toggle live monitoring without restarting or changing the mic', async () => {
@@ -170,16 +280,70 @@ describe('Voxora controls', () => {
     await click('Record 5 s');
     expect(review).toHaveBeenLastCalledWith('record');
     expect(button('Play back').disabled).toBe(true);
-    const active = await engine.snapshot();
-    vi.spyOn(engine, 'snapshot').mockResolvedValueOnce({
-      ...active, stats: { ...active.stats, reviewState: 'ready', reviewMs: 5000 }
-    });
-    await vi.advanceTimersByTimeAsync(60);
+    await completeTake(111.7);
+    expect(document.querySelector('.pitch')).toBeNull();
     await click('Play back');
     expect(review).toHaveBeenLastCalledWith('play');
     await click('Clear');
     expect(review).toHaveBeenLastCalledWith('clear');
     expect(button('Play back').disabled).toBe(true);
+  });
+
+  it('offers rounded AI pitch from a private take and applies it only on request', async () => {
+    const update = vi.spyOn(engine, 'setControls');
+    await open();
+    await click('AI voices');
+    await click('Skye');
+    await select('Input', 'mic');
+    await select('Headphones', 'phones');
+    await click('Preview');
+    await click('Measure pitch');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('Speak normally');
+    await click('Record 5 s');
+    await completeTake(111.7);
+    expect(update).not.toHaveBeenCalled();
+    await click('Use 112 Hz');
+    expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ inputHz: 112, effect: 'ai:skye' }));
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('Applied 112 Hz');
+    expect(button('Record 5 s').disabled).toBe(false);
+    await click('Close');
+    await click('Diagnostics');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('~35 ms');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('Total call delay is unmeasured');
+  });
+
+  it.each([[125.1, 'Matched'], [null, 'speak more continuously'], [320, 'speak more continuously']] as const)(
+    'skips applying matched or unreliable pitch (%s Hz)', async (hz, feedback) => {
+      await open();
+      await click('AI voices');
+      await click('Skye');
+      await select('Input', 'mic');
+      await select('Headphones', 'phones');
+      await click('Preview');
+      await click('Voice test');
+      await click('Record 5 s');
+      await completeTake(hz);
+      expect(document.querySelector('dialog[open]')?.textContent).toContain(feedback);
+      expect(document.querySelector('.pitch button')).toBeNull();
+    }
+  );
+
+  it.each(['synthetic', 'sending', 'DSP'])('hides calibration for %s audio', async mode => {
+    await open();
+    if (mode !== 'DSP') {
+      await click('AI voices');
+      await click('Skye');
+    }
+    if (mode !== 'synthetic') await select('Input', 'mic');
+    await select('Headphones', 'phones');
+    if (mode === 'sending') await select('Send to', 'line');
+    await click(mode === 'sending' ? 'Start send' : 'Preview');
+    expect(document.querySelector('.measure')).toBeNull();
+    await click('Voice test');
+    await click('Record 5 s');
+    await completeTake(111.7);
+    expect(document.querySelector('.pitch')).toBeNull();
+    expect(button('Play back').disabled).toBe(false);
   });
 
   it('discloses live send during voice tests and displays independent queue and effect delays', async () => {

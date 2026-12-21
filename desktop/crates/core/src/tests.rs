@@ -2,6 +2,31 @@ use super::*;
 use std::{collections::HashSet, f32::consts::TAU};
 
 #[test]
+fn preview_calibration_uses_voiced_frames_and_discards_old_input() {
+    let mut tracker = PitchTracker::default();
+    for hz in [87., 113., 166., 239., 285.] {
+        for i in 0..500 {
+            let block = std::array::from_fn(|j| {
+                let phase = TAU * hz * (i * 480 + j) as f32 / 48000.;
+                if i % 50 < 35 {
+                    0.07 * phase.sin() + 0.03 * (2. * phase).sin()
+                } else {
+                    0.
+                }
+            });
+            tracker.push(&block);
+        }
+        assert!((tracker.estimate().unwrap() - hz).abs() <= 2.);
+        tracker.reset();
+        assert_eq!(tracker.estimate(), None);
+    }
+    for _ in 0..500 {
+        tracker.push(&[0.; 480]);
+    }
+    assert_eq!(tracker.estimate(), None);
+}
+
+#[test]
 fn names_and_ids_round_trip() {
     let mut ids = HashSet::new();
     let mut labels = HashSet::new();

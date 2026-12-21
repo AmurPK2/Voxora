@@ -18,12 +18,15 @@
     <span>Audio backend</span>
     <strong>{backends || 'No devices found'}</strong>
   </div>
-  <div>
-    <span>Effect delay</span>
-    <strong>{session.active ? session.active.latencySamples / 48 + ' ms' : '—'}</strong>
+  <div title={session.ai ? 'Measured with a synthetic signal at 5 ms resolution, excluding queues and devices.' : undefined}>
+    <span>{session.ai ? 'AI delay estimate' : 'Effect delay'}</span>
+    <strong>{session.active ? (session.ai ? '~' : '') + session.active.latencySamples / 48 + ' ms' : '—'}</strong>
   </div>
 </div>
-<p>Effect delay is nominal. Queued audio adds delay before devices, routing and the call itself.</p>
+<p>{session.ai ? 'AI delay covers voice conversion only. Total call delay is unmeasured.' : 'Effect delay is nominal.'} Queued audio adds delay before devices, routing and the call itself.</p>
+{#if session.speaker}
+  <p>{session.speaker.group} · {session.speaker.bank} · Speaker {session.speaker.speaker} · {session.speaker.targetHz} Hz target</p>
+{/if}
 {#if stats}
   {#if stats.underruns > 0}
     <p class="alert" role="status">Audio ran out during {session.running ? 'this' : 'the last'} session.
@@ -51,6 +54,10 @@
     <div><span>Overruns</span><strong>{stats.overruns}</strong></div>
     <div><span>Slowest callback</span><strong>{stats.callbackMaxUs} μs</strong></div>
     <div><span>Missed deadlines</span><strong>{stats.deadlineMisses}</strong></div>
+    {#if session.ai || stats.aiMaxUs || stats.aiMisses}
+      <div><span>Slowest AI block</span><strong>{stats.aiMaxUs == null ? '—' : (stats.aiMaxUs / 1000).toFixed(2) + ' ms'}</strong></div>
+      <div><span>AI misses</span><strong>{stats.aiMisses ?? '—'}</strong></div>
+    {/if}
   </div>
   {#if stats.error}<p role="alert">{stats.error}</p>{/if}
 {/if}

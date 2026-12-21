@@ -1,15 +1,19 @@
 //! Short private take on the headphone branch. Audio never leaves this
-//! branch. The control thread exchanges only a phase and block count.
+//! branch. A single atomic publishes the phase, block count and optional
+//! pitch suggestion together, so Clear also revokes an in-flight estimate.
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{
     AtomicU64,
     Ordering::{AcqRel, Acquire, Release},
 };
-use voxora_core::Block;
+use voxora_core::{Block, PitchTracker};
 
 const BLOCKS: usize = 500;
 const PHASE_MASK: u64 = 3;
-const SERIAL: u64 = 1 << 16;
+// 2 phase bits, 9 count bits (0–500), 9 pitch bits (0 or 75–300 Hz).
+const PITCH: u64 = 1 << 11;
+const SERIAL: u64 = 1 << 20;
+const PITCH_MASK: u64 = SERIAL - PITCH;
 const EMPTY: u64 = 0;
 const RECORDING: u64 = 1;
 const READY: u64 = 2;
@@ -42,14 +46,22 @@ pub(super) struct Transport {
 }
 
 fn offset(word: u64) -> usize {
-    ((word & (SERIAL - 1)) >> 2) as usize
+    ((word & (PITCH - 1)) >> 2) as usize
 }
 
 impl Transport {
     pub fn generation(&self) -> u64 {
         self.invalidation.load(Acquire)
     }
-    pub fn snapshot(&self) -> (ReviewState, u32) {
+    pub fn recording(&self) -> u64 {
+        let word = self.word.load(Acquire);
+        if word & PHASE_MASK == RECORDING {
+            word & !(SERIAL - 1)
+        } else {
+            0
+        }
+    }
+    pub fn snapshot(&self) -> (ReviewState, u32, Option<f32>) {
         let word = self.word.load(Acquire);
         let state = match word & PHASE_MASK {
             RECORDING => ReviewState::Recording,
@@ -57,15 +69,27 @@ impl Transport {
             PLAYING => ReviewState::Playing,
             _ => ReviewState::Empty,
         };
-        (state, offset(word) as u32 * 10)
+        let hz = (word & PITCH_MASK) / PITCH;
+        let pitch = (matches!(state, ReviewState::Ready | ReviewState::Playing) && hz != 0)
+            .then_some(hz as f32);
+        (state, offset(word) as u32 * 10, pitch)
     }
 
     pub fn clear(&self) {
+        self.clear_tape(false);
+    }
+
+    /// Flush queued headphone packets on voice swaps even with an empty tape.
+    pub fn invalidate(&self) {
+        self.clear_tape(true);
+    }
+
+    fn clear_tape(&self, flush: bool) {
         let word = self.word.load(Acquire);
-        // Commands have one writer. The worker can change only phase/offset.
+        // Commands have one writer. Only that writer can advance the serial.
         self.word
             .store((word & !(SERIAL - 1)).wrapping_add(SERIAL), Release);
-        if word & PHASE_MASK != EMPTY {
+        if flush || word & PHASE_MASK != EMPTY {
             self.invalidation.fetch_add(2, AcqRel);
         }
     }
@@ -78,7 +102,7 @@ impl Transport {
                 self.clear();
                 return Ok(());
             }
-            ReviewAction::Play if phase == READY => PLAYING,
+            ReviewAction::Play if phase == READY => PLAYING | (old & PITCH_MASK),
             ReviewAction::Play => return Err("Record a complete take first.".into()),
             ReviewAction::Record if phase == READY || phase == EMPTY => RECORDING,
             ReviewAction::Record => return Err("Clear or finish the current take first.".into()),
@@ -98,6 +122,7 @@ impl Transport {
 pub(super) struct Tape {
     blocks: Vec<Block>,
     used: bool,
+    tracker: PitchTracker,
 }
 
 impl Tape {
@@ -105,23 +130,50 @@ impl Tape {
         Self {
             blocks: vec![[0.; 480]; BLOCKS],
             used: false,
+            tracker: PitchTracker::default(),
         }
     }
     pub fn erase(&mut self) {
         if self.used {
             self.blocks.fill([0.; 480]);
+            self.tracker.reset();
             self.used = false;
         }
     }
 
     /// Called exclusively after the monitor DSP, before pad mixing. Playback
     /// replaces the monitor for exactly five seconds. Live DSP stays warm.
-    pub fn step(&mut self, transport: &Transport, block: &mut Block) {
+    pub fn step(
+        &mut self,
+        transport: &Transport,
+        block: &mut Block,
+        generation: u64,
+        calibration: Option<(&Block, u64)>,
+    ) {
         let word = transport.word.load(Acquire);
+        if generation != transport.generation() {
+            return;
+        }
         let phase = word & PHASE_MASK;
         let i = offset(word);
+        let mut pitch = word & PITCH_MASK;
         match phase {
             RECORDING => {
+                if let Some((mono, recording)) = calibration {
+                    // An input block can predate the command even when the
+                    // worker sees RECORDING. Exclude partial and queued audio.
+                    if recording != word & !(SERIAL - 1) {
+                        return;
+                    }
+                    if i == 0 {
+                        self.tracker.reset();
+                    }
+                    self.tracker.push(mono);
+                    if i + 1 == BLOCKS {
+                        pitch = self.tracker.estimate().unwrap_or(0.) as u64 * PITCH;
+                        self.tracker.reset();
+                    }
+                }
                 self.blocks[i] = *block;
                 self.used = true;
             }
@@ -141,7 +193,7 @@ impl Tape {
             _ => return,
         }
         let next = if i + 1 == BLOCKS { READY } else { phase };
-        let updated = (word & !(SERIAL - 1)) | (((i + 1) as u64) << 2) | next;
+        let updated = (word & !(SERIAL - 1)) | pitch | (((i + 1) as u64) << 2) | next;
         if transport
             .word
             .compare_exchange(word, updated, AcqRel, Acquire)
@@ -161,27 +213,27 @@ mod tests {
         let bus = Transport::default();
         let mut tape = Tape::new();
         let mut dry = [0.3; 480];
-        tape.step(&bus, &mut dry);
+        tape.step(&bus, &mut dry, bus.generation(), None);
         assert!(!tape.used);
         assert!(bus.command(ReviewAction::Play).is_err());
         bus.command(ReviewAction::Record).unwrap();
         for _ in 0..499 {
-            tape.step(&bus, &mut dry);
+            tape.step(&bus, &mut dry, bus.generation(), None);
         }
-        assert_eq!(bus.snapshot(), (ReviewState::Recording, 4990));
+        assert_eq!(bus.snapshot(), (ReviewState::Recording, 4990, None));
         assert!(bus.command(ReviewAction::Play).is_err());
-        tape.step(&bus, &mut dry);
-        assert_eq!(bus.snapshot(), (ReviewState::Ready, 5000));
+        tape.step(&bus, &mut dry, bus.generation(), None);
+        assert_eq!(bus.snapshot(), (ReviewState::Ready, 5000, None));
         bus.command(ReviewAction::Play).unwrap();
         for _ in 0..500 {
             let mut current = [-0.2; 480];
-            tape.step(&bus, &mut current);
+            tape.step(&bus, &mut current, bus.generation(), None);
             assert_eq!(current[240], 0.3);
         }
-        assert_eq!(bus.snapshot(), (ReviewState::Ready, 5000));
+        assert_eq!(bus.snapshot(), (ReviewState::Ready, 5000, None));
         bus.clear();
-        tape.step(&bus, &mut dry);
+        tape.step(&bus, &mut dry, bus.generation(), None);
         assert!(tape.blocks.iter().flatten().all(|x| *x == 0.));
-        assert_eq!(bus.snapshot(), (ReviewState::Empty, 0));
+        assert_eq!(bus.snapshot(), (ReviewState::Empty, 0, None));
     }
 }

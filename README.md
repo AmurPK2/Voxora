@@ -1,4 +1,4 @@
-> **Voxora 3.0 Aurora · Alpha 2** lives in [desktop/](desktop/README.md) on this branch. See [Windows test results](desktop/PROGRESS.md) for the current limits. The alpha includes local effects, headphone monitoring and a five-second voice test. The installer and AI voices described below belong to stable **2.4.0**.
+> **Voxora 3.0 Aurora · Alpha 3** lives in [desktop/](desktop/README.md) on this branch. On Windows x64, the new [AI voices tab](desktop/README.md#use-your-24-ai-voices) uses all 16 voices from an existing 2.4 installation. It adds private pitch measurement and headphone preview. See [test results](desktop/PROGRESS.md) for current limits. The installer and guide below are for stable **2.4.0**.
 
 <p align="center">
   <img src="docs/hero.png" alt="Voxora · Real-time voice changer for Windows" width="100%">

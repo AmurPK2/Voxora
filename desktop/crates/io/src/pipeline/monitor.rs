@@ -159,6 +159,7 @@ mod tests {
     fn settings() -> Controls {
         Controls {
             effect: "bypass".into(),
+            input_hz: 125.,
             gain: 1.,
             intensity: 1.,
             monitor_gain: 0.25,
@@ -264,6 +265,6 @@ mod tests {
                 ..settings()
             })
             .unwrap();
-        assert_eq!(shared.review.snapshot(), (ReviewState::Empty, 0));
+        assert_eq!(shared.review.snapshot(), (ReviewState::Empty, 0, None));
     }
 }

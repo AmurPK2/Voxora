@@ -5,6 +5,8 @@ use std::{
     cell::Cell,
 };
 
+mod ai;
+
 struct Watched;
 thread_local! {
     static ALLOCATIONS: Cell<Option<u64>> = const { Cell::new(None) };
@@ -37,6 +39,7 @@ static ALLOCATOR: Watched = Watched;
 fn controls(muted: bool) -> Controls {
     Controls {
         effect: Effect::Bypass.to_string(),
+        input_hz: 125.,
         gain: 1.0,
         monitor_gain: 0.25,
         intensity: 1.0,
@@ -63,8 +66,11 @@ fn input(worker: &mut Worker, state: &Shared, value: f32) {
 
 fn pads(worker: &mut Worker, state: Shared) -> Session {
     let (clips, player) = clips::channel();
+    let (voice, engine) = voice::channel();
+    worker.voice = engine;
     worker.clips = Some(player);
     Session {
+        voice,
         monitor: None,
         shared: Arc::new(state),
         clips,

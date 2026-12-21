@@ -1,6 +1,6 @@
 [package]
 name = "voxora-io"
-version = "3.0.0-alpha.2"
+version = "3.0.0-alpha.3"
 edition = "2024"
 publish = false
 
@@ -10,6 +10,7 @@ rtrb = "=0.4.1"
 rubato = "=0.16.2"
 serde = { version = "1", features = ["derive"] }
 voxora-core = { path = "../core" }
+voxora-ai = { path = "../ai" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "=0.18.2", features = ["pipewire"] }

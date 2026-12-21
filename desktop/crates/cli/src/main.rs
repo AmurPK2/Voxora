@@ -8,12 +8,13 @@ use voxora_io::{Controls, Route, Session};
 const USAGE: &str = "Voxora 3.0 alpha • offline by default
   voxora-cli                         Run a synthetic radio benchmark
   voxora-cli effects                 List DSP presets
+  voxora-cli voices                  Check local 2.4 AI packs (VOXORA_24_ROOT)
   voxora-cli devices                 Enumerate endpoints and formats
   voxora-cli bench [effect|all] [seconds]
   voxora-cli analyze [input.wav]     Analyze 8–120 s of speech or a 12 s fixture
   voxora-cli render <effect> <new.wav> [input.wav]
   voxora-cli live [--mic ID] [--send ID] [--monitor ID] [--effect NAME]
-                  [--stable] [--gain 0..1.5] [--monitor-gain 0..0.5]
+                  [--stable] [--gain 0..1.5] [--monitor-gain 0..0.5] [--input-hz 75..300]
 Live audio requires a destination. Omit --mic for a test signal. Use headphones.
 IDs come from devices. A send destination is a playback endpoint, e.g. CABLE Input.
 In a session use mute, unmute, gain N, effect NAME, status or stop. EOF stops.";
@@ -27,6 +28,7 @@ fn live_args(args: &[String]) -> Result<(Route, Controls), String> {
     };
     let mut controls = Controls {
         effect: "radio".into(),
+        input_hz: 125.,
         intensity: 0.8,
         gain: 0.8,
         monitor_gain: 0.15,
@@ -48,7 +50,14 @@ fn live_args(args: &[String]) -> Result<(Route, Controls), String> {
             "--mic" => route.input = Some(value.clone()),
             "--send" => route.send = Some(value.clone()),
             "--monitor" => route.monitor = Some(value.clone()),
-            "--effect" => controls.effect = value.parse::<Effect>()?.to_string(),
+            "--effect" => controls.effect = preset(value)?,
+            "--input-hz" => {
+                controls.input_hz = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| (75.0..=300.).contains(v))
+                    .ok_or("Input pitch must be 75–300 Hz.")?
+            }
             "--gain" => controls.gain = gain(value, 1.5)?,
             "--monitor-gain" => controls.monitor_gain = gain(value, 0.5)?,
             _ => return Err(format!("Unknown flag {flag}")),
@@ -68,13 +77,28 @@ fn gain(value: &str, max: f32) -> Result<f32, String> {
         .ok_or_else(|| format!("Gain must be 0 to {max}"))
 }
 
+fn preset(id: &str) -> Result<String, String> {
+    if let Some(voice) = voxora_ai::find(id) {
+        return Ok(voice.id.into());
+    }
+    Ok(id.parse::<Effect>()?.to_string())
+}
+
+fn prepare(controls: &Controls) -> Result<Option<voxora_ai::Renderer>, String> {
+    if !controls.effect.starts_with("ai:") {
+        return Ok(None);
+    }
+    let root = voxora_ai::discover().ok_or("Set VOXORA_24_ROOT to the Voxora 2.4 folder.")?;
+    voxora_ai::Renderer::prepare(&root, &controls.effect, controls.input_hz).map(Some)
+}
+
 fn live(args: &[String]) -> Result<(), String> {
     let (route, mut controls) = live_args(args)?;
     println!(
         "Starting {route:?} with {}. Mute affects send only. Enter stop to end all audio.",
         controls.effect
     );
-    let mut session = Session::start(route, controls.clone())?;
+    let mut session = Session::start_prepared(route, controls.clone(), prepare(&controls)?)?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         for line in io::stdin().lines().map_while(Result::ok) {
@@ -103,13 +127,20 @@ fn live(args: &[String]) -> Result<(), String> {
             ["mute"] => next.muted = true,
             ["unmute"] => next.muted = false,
             ["gain", value] => next.gain = gain(value, 1.5)?,
-            ["effect", id] => next.effect = id.parse::<Effect>()?.to_string(),
+            ["effect", id] => next.effect = preset(id)?,
             _ => {
                 eprintln!("Use mute, unmute, gain N, effect NAME, status or stop");
                 continue;
             }
         }
-        session.set_controls(next.clone())?;
+        if next.effect != controls.effect && next.effect.starts_with("ai:") {
+            let mut hold = controls.clone();
+            hold.muted = true;
+            session.set_controls(hold)?;
+            session.set_prepared(next.clone(), prepare(&next)?)?;
+        } else {
+            session.set_controls(next.clone())?;
+        }
         controls = next;
         println!("{controls:?}");
     }
@@ -128,6 +159,13 @@ fn run(args: &[String]) -> Result<(), String> {
             for effect in Effect::ALL {
                 println!("{}\t{}\t{}", effect, effect.name(), effect.description());
             }
+        }
+        Some("voices") if args.len() == 1 => {
+            let catalog = voxora_ai::catalog(voxora_ai::discover().as_deref());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&catalog).map_err(|e| e.to_string())?
+            );
         }
         Some("live") => return live(&args[1..]),
         Some("analyze") if args.len() <= 2 => {

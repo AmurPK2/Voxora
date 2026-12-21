@@ -28,6 +28,7 @@ struct Packet {
     len: usize,
     sequence: u64,
     epoch: u64,
+    recording: u64,
     captured: Instant,
 }
 
@@ -40,6 +41,7 @@ impl Packet {
             len: 0,
             sequence: 0,
             epoch: 0,
+            recording: 0,
             captured: Instant::now(),
         }
     }
@@ -82,6 +84,7 @@ impl Capture {
             return;
         }
         let epoch = state.epoch.load(Acquire);
+        let recording = state.review.recording();
         if self.partial.epoch != epoch {
             self.partial.len = 0;
             self.partial.epoch = epoch;
@@ -119,6 +122,7 @@ impl Capture {
             };
             if self.partial.len == 0 {
                 self.partial.captured = now;
+                self.partial.recording = recording;
             }
             self.partial.data[self.partial.len] = mono;
             self.partial.len += 1;
@@ -145,6 +149,7 @@ impl Capture {
 struct Input {
     packets: Consumer<Packet>,
     converter: Option<FftFixedInOut<f32>>,
+    recording: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -211,14 +216,19 @@ impl Output {
 
     fn push(
         &mut self,
-        input: &[f32; FRAMES],
+        voice: &voice::Main<'_>,
         packet: &Packet,
         state: &Shared,
-        preset: u64,
+        monitor_epoch: u64,
+        calibration: Option<(&voxora_core::Block, u64)>,
         pad: Option<&clips::Pad>,
     ) -> Result<(), ()> {
-        let epoch = self.path.epoch(state);
-        if epoch & 1 != 0 || (self.path == Path::Send && packet.epoch != epoch) {
+        let epoch = if self.path == Path::Send {
+            packet.epoch
+        } else {
+            monitor_epoch
+        };
+        if epoch & 1 != 0 || self.path.epoch(state) != epoch {
             return Ok(());
         }
         if epoch != self.epoch {
@@ -226,16 +236,24 @@ impl Output {
             self.epoch = epoch;
         }
         let mut output = [0.0; FRAMES];
-        let effect = Effect::ALL[(preset >> 32) as usize];
-        self.processor
-            .process(input, &mut output, effect, f32::from_bits(preset as u32));
-        if effect.latency_samples() != 0 && !self.processor.healthy() {
-            return Err(());
+        match voice {
+            voice::Main::Dsp(input, effect, intensity) => {
+                self.processor
+                    .process(input, &mut output, *effect, *intensity);
+                if effect.latency_samples() != 0 && !self.processor.healthy() {
+                    return Err(());
+                }
+            }
+            voice::Main::Converted(samples, suppress) => {
+                if self.path == Path::Monitor || !suppress {
+                    output.copy_from_slice(&samples[..]);
+                }
+            }
         }
         // The send branch never owns a tape. Record the processed voice
         // before pads, headphone volume or device-rate conversion.
         if let Some(tape) = &mut self.tape {
-            tape.step(&state.review, &mut output);
+            tape.step(&state.review, &mut output, monitor_epoch, calibration);
         }
         // Resample the difference between the limited mix and the voice.
         // This preserves sample alignment for immediate pad cancellation,
@@ -485,6 +503,7 @@ impl Playback {
 
 #[derive(Default)]
 pub(super) struct Worker {
+    pub(super) voice: voice::Engine,
     monitor_changes: Option<monitor::Updates>,
     pub(super) clips: Option<clips::Player>,
     input: Option<Input>,
@@ -508,6 +527,7 @@ impl Worker {
         self.input = Some(Input {
             packets: receiver,
             converter,
+            recording: 0,
         });
         Ok(Capture {
             packets,
@@ -581,38 +601,69 @@ impl Worker {
         if let Some(changes) = &mut self.monitor_changes {
             changes.apply(&mut self.outputs);
         }
+        if packet.epoch != state.epoch.load(Acquire) {
+            return Ok(());
+        }
+        let monitor_epoch = state.review.generation();
         let gap = self
             .previous
             .is_some_and(|(seq, _)| packet.sequence != seq + 1);
         let change = self
             .previous
             .is_some_and(|(_, epoch)| packet.epoch != epoch);
-        self.previous = Some((packet.sequence, packet.epoch));
         let mut mono = [0.0; FRAMES];
-        if let Some(src) = self.input.as_mut().and_then(|i| i.converter.as_mut()) {
+        let mut recording = packet.recording;
+        if let Some(input) = &mut self.input
+            && let Some(src) = &mut input.converter
+        {
             if gap || change {
                 src.reset();
+            } else if self.previous.is_some() && input.recording != packet.recording {
+                // The FFT overlap still contains the preceding input block.
+                // Skip it for calibration without interrupting live audio.
+                recording = 0;
             }
+            input.recording = packet.recording;
             src.process_into_buffer(&[&packet.data[..packet.len]], &mut [&mut mono[..]], None)
                 .map_err(|_| ())?;
         } else {
             mono.copy_from_slice(&packet.data[..FRAMES]);
         }
+        self.previous = Some((packet.sequence, packet.epoch));
         let peak = mono.iter().fold(0f32, |peak, x| peak.max(x.abs()));
         state.input.peak.store(peak.to_bits(), Relaxed);
-        let preset = state.preset.load(Acquire);
+        let mut converted = [0.; FRAMES];
+        let Some(voice) =
+            self.voice
+                .render(state, &mono, &mut converted, packet.epoch, packet.captured)?
+        else {
+            return Ok(());
+        };
+        // Only an AI preview with a real input and no send path can offer
+        // unaltered samples to the explicitly armed private recording.
+        let calibration = (self.input.is_some()
+            && matches!(self.outputs.as_slice(), [output] if output.path == Path::Monitor)
+            && matches!(voice, voice::Main::Converted(..)))
+        .then_some((&mono, recording));
         let pad = self.clips.as_mut().map(|clips| clips.next(state));
         for output in &mut self.outputs {
             if gap {
                 output.reset();
             }
-            output.push(&mono, packet, state, preset, pad.as_ref())?;
+            output.push(
+                &voice,
+                packet,
+                state,
+                monitor_epoch,
+                calibration,
+                pad.as_ref(),
+            )?;
         }
         state.frames.fetch_add(FRAMES as u64, Relaxed);
         Ok(())
     }
 
-    pub fn run(mut self, state: &Shared) {
+    pub fn run(&mut self, state: &Shared) {
         let mut fixture = Fixture::new();
         #[cfg(windows)]
         if self.input.is_some() {
@@ -668,7 +719,9 @@ impl Worker {
                 generated
             };
             if self.process(&packet, state).is_err() {
-                state.fault.store(PROCESSING, Release);
+                let _ = state
+                    .fault
+                    .compare_exchange(0, PROCESSING, Release, Relaxed);
                 break;
             }
         }

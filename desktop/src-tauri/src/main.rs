@@ -6,10 +6,63 @@ mod service;
 
 use serde::Serialize;
 use service::{Action, Service, Snapshot};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
+use voxora_ai::Catalog;
 use voxora_core::Effect;
 use voxora_io::{Controls, Device, ReviewAction, Route};
+
+#[derive(Default)]
+struct VoiceRoot(Mutex<Option<PathBuf>>);
+impl VoiceRoot {
+    fn get(&self) -> Option<PathBuf> {
+        self.0.lock().ok()?.clone()
+    }
+}
+
+#[tauri::command]
+async fn ai_voices(root: State<'_, VoiceRoot>) -> Result<Catalog, String> {
+    let path = root.get();
+    tauri::async_runtime::spawn_blocking(move || voxora_ai::catalog(path.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn locate_voices(
+    app: tauri::AppHandle,
+    root: State<'_, VoiceRoot>,
+) -> Result<Option<Catalog>, String> {
+    let config = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let selection = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Choose the Voxora 2.4 folder containing model and plugins")
+            .pick_folder()
+        else {
+            return Ok(None);
+        };
+        let catalog = voxora_ai::catalog(Some(&folder));
+        if !catalog.voices.iter().any(|v| v.available) {
+            return Err(catalog.message);
+        }
+        std::fs::create_dir_all(&config).map_err(|e| e.to_string())?;
+        std::fs::write(
+            config.join("voice-root.txt"),
+            folder.to_str().ok_or("Choose a Unicode folder name.")?,
+        )
+        .map_err(|e| format!("Could not save the voice location. {e}"))?;
+        Ok(Some((folder, catalog)))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if let Some((folder, catalog)) = selection {
+        *root.0.lock().map_err(|_| "Voice settings unavailable.")? = Some(folder);
+        Ok(Some(catalog))
+    } else {
+        Ok(None)
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,14 +97,19 @@ async fn devices() -> Result<Vec<Device>, String> {
 #[tauri::command]
 async fn start(
     service: State<'_, Service>,
+    root: State<'_, VoiceRoot>,
     route: Route,
     controls: Controls,
 ) -> Result<Snapshot, String> {
-    service.request(Action::Start(route, controls)).await
+    service.change(Some(route), controls, root.get()).await
 }
 #[tauri::command]
-async fn set_controls(service: State<'_, Service>, controls: Controls) -> Result<Snapshot, String> {
-    service.request(Action::Edit(controls)).await
+async fn set_controls(
+    service: State<'_, Service>,
+    root: State<'_, VoiceRoot>,
+    controls: Controls,
+) -> Result<Snapshot, String> {
+    service.change(None, controls, root.get()).await
 }
 
 #[tauri::command]
@@ -190,11 +248,24 @@ fn import_settings(contents: String) -> Result<legacy::Import, String> {
 fn main() {
     // Synthesize once before any device can be opened.
     tauri::Builder::default()
+        .setup(|app| {
+            let saved = app
+                .path()
+                .app_local_data_dir()
+                .ok()
+                .and_then(|dir| std::fs::read_to_string(dir.join("voice-root.txt")).ok())
+                .map(|s| PathBuf::from(s.trim()))
+                .filter(|p| p.is_absolute());
+            app.manage(VoiceRoot(Mutex::new(saved.or_else(voxora_ai::discover))));
+            Ok(())
+        })
         .manage(Board::stock().expect("Built-in soundboard synthesis failed"))
         .manage(Service::start().expect("Could not start audio service"))
         .invoke_handler(tauri::generate_handler![
             devices,
             effects,
+            ai_voices,
+            locate_voices,
             start,
             stop,
             set_controls,

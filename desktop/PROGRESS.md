@@ -1,6 +1,30 @@
-# Voxora 3.0 Aurora • Alpha 2 verification
+# Voxora 3.0 Aurora • Alpha 3 verification
 
 Windows-first migration from v2.4.0, branch `rewrite/rust`. The alpha remains in testing. No drivers were installed, no default devices were changed and the old installation was left intact. Use the [build, routing and benchmark commands](README.md) to reproduce these checks.
+
+## Alpha 3 on Windows
+
+On 2026-12-22 the AMD Ryzen 5 9600X Windows x64 test PC ran all 16 existing 2.4 voices offline. The engine hosts the local Beatrice VST3 directly with the [Rust vst3 bindings](https://docs.rs/vst3/0.3.0/vst3/) and follows the [VST3 processor lifecycle](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IAudioProcessor.html). All 75 pack members matched the 2.4 manifest. No model was retrained or redistributed. The Windows plugin is optional.
+
+The model processes persistent 10 ms mono blocks at 48 kHz. Model loading, verification and eight warm-up blocks run outside the audio thread. A single conversion feeds send and monitor. Gain recovery is bounded, weak endings have a short hold, and output EQ reduces low mids and lifts consonants. Changing clarity never mixes microphone audio back in. A private five-second microphone preview can suggest natural pitch before conversion. Applying the suggestion explicitly retunes the active voice and replaces its state.
+
+### Offline inference
+
+The generated source was a pulsed vowel around 110 Hz. The table shows per-block wall times in ms. Startup includes file verification and warm-up. Offline runs execute as quickly as possible.
+
+| Input | Startup ms | p50 | p95 | p99 | Max | Blocks ≥10 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| All 16 voices, 4 s each, range across voices | 94.5–149.1 | 0.337–0.426 | 0.388–0.498 | 0.415–0.682 | 0.868 | 0 / 6,400 |
+| Skye, 60 s | 149.6 | 0.414 | 0.520 | 0.606 | 1.003 | 0 / 6,000 |
+| Yomi, 60 s | 163.6 | 0.428 | 0.673 | 0.833 | 2.336 | 0 / 6,000 |
+
+The four-second runs measured processor envelope delay around 35 ms at 5 ms resolution. The earlier 2.4 figure of 65 ms includes its queues. Subtracting the two would overstate any improvement. Maximum absolute pitch error was 5.6 Hz on this synthetic source. These tests cannot judge speaker likeness, natural consonants or the user's microphone.
+
+### Virtual route and checks
+
+Two 12-second synthetic runs used the local WASAPI HitPaw pair at 44.1 kHz stereo, Fast send, no physical mic or monitor. The separate reader measured envelope correlations of 0.980 for Skye and 0.984 for Yomi with no suspected 10 ms gaps. The sender recorded zero AI deadline misses, underruns and overruns. Both runs also exercised mute, unmute, a switch to the other voice and stop. The receiver in a real call has not been evaluated.
+
+All 71 Rust tests passed including the optional native model checks. All 27 UI tests passed against a simulated engine. Local formatting, Clippy, Svelte checks, Windows production builds and ZIP file verification passed. The unsigned installer was built without installation. Calibration tests covered synthetic 44.1 kHz and 48 kHz input, quiet input, private preview and explicit clearing. AI is currently Windows x64 only. The [previous Alpha 2 CI run](https://github.com/AmurPK2/Voxora/actions/runs/50923234043) passed on Windows and stopped at the lint step on Linux and macOS. These platforms remain unverified.
 
 ## Alpha 2 on Windows
 
@@ -62,12 +86,13 @@ The shifted path has a nominal 2,160-sample delay at 48 kHz. A queue, asynchrono
 | DSP | Nine reference effects and thirteen new designs, including Clear speech. Signalsmith and Linear from the reference tree with their MIT notices. No model downloads | Level-matched listening in Norwegian and English, advanced tuning, undo, preset export and profile calibration |
 | Studio | Aurora controls, preview, headphone changes during send, five-second voice test, favorites, filtering, effect intensity, send/monitor gains, routing guidance, diagnostics, emergency stop while focused | Full Voice Lab, personal EQ, background tray mode, global shortcuts and persistent presets |
 | Soundboard | Eight synthesized pads, WAV/MP3/FLAC file selection, local gain, reset, stop and keys 1–8. Cancelled clips cannot resume on unmute | Custom files and levels are session-only. One clip plays at a time |
-| Compatibility | Opt-in import of four settings. Legacy application and settings preserved | AI, model references, routes and personal data stay in 2.4. No automatic switchover |
+| AI voices | All 16 local speakers in eight banks, Windows x64, live switching, one inference for two outputs, clarity, optional pitch measurement and verified local folder selection | Longer load tests, listening trials, cross-platform runtime and full Voice Lab parity |
+| Compatibility | Opt-in import of four settings. Legacy application, packs and settings preserved | AI personal profiles and routes stay in 2.4. No automatic switchover |
 | Platform | Windows binary and NSIS, cross-platform CI definition, Linux PipeWire helper and CPAL backend, Core Audio via CPAL on macOS | Native Linux and macOS builds, route tests, packaging, signing, rights review and CI execution |
 
 ## Model and dependency notes
 
-The reference exposes 16 choices, with shared speaker indices on some banks. Its [Project Beatrice](https://prj-beatrice.com/) Windows x64 VST3 2.0.0-rc.3 uses TOML, separate binary tensors and per-bank assets. See [the importer](../scripts/voices.py) and [speaker restrictions](../Stemmer.txt). Model assets and user recordings are excluded from the alpha. A plugin license alone cannot establish rights to model weights. No native streaming candidate has met the new acceptance tests yet. Treat [RVC](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI) as a candidate pending weights, native export, full-pipeline measurements and listening tests. There is no live AI fallback to unprocessed audio.
+The [Project Beatrice](https://prj-beatrice.com/) Windows x64 VST3 2.0.0-rc.3 uses TOML, separate binary tensors and per-bank assets. See [the importer](../scripts/voices.py) and [speaker restrictions](../Stemmer.txt). Model assets and user recordings are excluded from the alpha. Keep all original notices with the optional packs. The AI host stops on verification or processing errors. There is no live AI fallback to unprocessed audio.
 
 Current locked builds use [Tauri](https://github.com/tauri-apps/tauri) 2.13.1, [Svelte](https://github.com/sveltejs/svelte) 5.63.0, [CPAL](https://github.com/RustAudio/cpal) 0.18.2, [rtrb](https://github.com/mgeier/rtrb) 0.4.1, [Rubato](https://github.com/HEnquist/rubato) 0.16.2, [Hound](https://github.com/ruuda/hound) 3.5.1, [Symphonia](https://github.com/pdeljanov/Symphonia) 0.5.5 and [rfd](https://github.com/PolyMeilex/rfd) 0.15.4. See both lockfiles and the generated NOTICES.txt for package versions, source links and available notices. Review all licenses, source availability requirements, model rights, branding and redistribution terms before a public release.
 

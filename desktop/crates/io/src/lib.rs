@@ -7,6 +7,7 @@ mod backend;
 mod clips;
 mod pipeline;
 mod review;
+mod voice;
 pub use review::{ReviewAction, ReviewState};
 #[cfg(windows)]
 mod scheduler;
@@ -51,10 +52,16 @@ pub struct Route {
 #[serde(rename_all = "camelCase")]
 pub struct Controls {
     pub effect: String,
+    #[serde(default = "default_input_hz")]
+    pub input_hz: f32,
     pub intensity: f32,
     pub gain: f32,
     pub monitor_gain: f32,
     pub muted: bool,
+}
+
+fn default_input_hz() -> f32 {
+    125.
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +69,7 @@ pub struct Controls {
 pub struct Stats {
     pub review_state: ReviewState,
     pub review_ms: u32,
+    pub review_pitch_hz: Option<f32>,
     pub input_peak: f32,
     pub send_peak: f32,
     pub monitor_peak: f32,
@@ -75,6 +83,8 @@ pub struct Stats {
     pub monitor_drift_ppm: f32,
     pub callback_max_us: u64,
     pub deadline_misses: u64,
+    pub ai_max_us: u64,
+    pub ai_misses: u64,
 }
 
 #[derive(Default)]
@@ -104,6 +114,7 @@ impl Meter {
 const DISCONNECTED: u8 = 1;
 const NO_DATA: u8 = 2;
 const PROCESSING: u8 = 3;
+const AI_FAILED: u8 = 4;
 
 #[derive(Default)]
 struct Shared {
@@ -123,6 +134,8 @@ struct Shared {
     overruns: AtomicU64,
     frames: AtomicU64,
     deadlines: AtomicU64,
+    ai_max_us: AtomicU64,
+    ai_misses: AtomicU64,
 }
 
 fn read(value: &AtomicU32) -> f32 {
@@ -134,7 +147,7 @@ impl Shared {
         !self.stopped.load(Acquire) && self.fault.load(Acquire) == 0
     }
 
-    fn update(&self, controls: Controls) -> Result<(), String> {
+    fn check(&self, controls: &Controls) -> Result<(), String> {
         // Invalid edits must never prevent an emergency mute.
         if controls.muted && self.epoch.load(Acquire) & 1 == 0 {
             self.review.clear();
@@ -142,22 +155,40 @@ impl Shared {
             self.clip_generation.fetch_add(1, Release);
             self.send.peak.store(0, Relaxed);
         }
-        let effect = controls.effect.parse::<Effect>()?;
+        if !(75.0..=300.0).contains(&controls.input_hz) {
+            return Err("Input pitch must be between 75 and 300 Hz.".into());
+        }
         if !(0.0..=1.0).contains(&controls.intensity)
             || !(0.0..=1.5).contains(&controls.gain)
             || !(0.0..=0.5).contains(&controls.monitor_gain)
         {
             return Err("Intensity or volume is outside the supported range.".into());
         }
-        let index = Effect::ALL
-            .iter()
-            .position(|item| *item == effect)
-            .ok_or("Unsupported voice. Select an installed effect.")?;
-        let packed = (index as u64) << 32 | u64::from(controls.intensity.to_bits());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn update(&self, controls: Controls) -> Result<(), String> {
+        voice::channel().0.set(self, controls, None)
+    }
+
+    fn publish(&self, controls: Controls, code: u32) {
+        let packed = u64::from(code) << 32 | u64::from(controls.intensity.to_bits());
         let previous = self.preset.swap(packed, Release);
-        let previous_effect = Effect::ALL[(previous >> 32) as usize];
-        if effect != previous_effect && matches!(previous_effect, Effect::Bypass | Effect::Clean) {
-            // Discard queued original or near-original speech at the switch.
+        let old = (previous >> 32) as u32;
+        let ai_switch = old != code && (old | code) & voice::AI_FLAG != 0;
+        if ai_switch {
+            self.review.invalidate();
+            self.monitor.peak.store(0, Relaxed);
+        }
+        if ai_switch
+            || (old != code
+                && matches!(
+                    Effect::ALL.get(old as usize),
+                    Some(Effect::Bypass | Effect::Clean)
+                ))
+        {
+            // Discard buffered dry, previous-speaker and near-original speech.
             self.epoch.fetch_add(2, Release);
             self.send.peak.store(0, Relaxed);
         }
@@ -171,14 +202,14 @@ impl Shared {
         if !controls.muted && self.epoch.load(Acquire) & 1 != 0 {
             self.epoch.fetch_add(1, Release);
         }
-        Ok(())
     }
 
     fn snapshot(&self) -> Stats {
-        let (review_state, review_ms) = self.review.snapshot();
+        let (review_state, review_ms, pitch) = self.review.snapshot();
         Stats {
             review_state,
             review_ms,
+            review_pitch_hz: if self.running() { pitch } else { None },
             input_peak: read(&self.input.peak),
             send_peak: if self.epoch.load(Acquire) & 1 == 0 { read(&self.send.peak) } else { 0.0 },
             monitor_peak: read(&self.monitor.peak),
@@ -189,6 +220,7 @@ impl Shared {
                 0 => None,
                 DISCONNECTED => Some("Audio route disconnected or changed. Reconnect, refresh devices and start again.".into()),
                 NO_DATA => Some("No audio callbacks for two seconds. Check device access and restart the route.".into()),
+                AI_FAILED => Some("AI conversion failed. Audio stopped. Check the selected voice or explicitly choose a DSP effect.".into()),
                 _ => Some("Audio processing stopped. Check formats and restart.".into()),
             },
             send_queue_ms: read(&self.send.queued),
@@ -198,23 +230,36 @@ impl Shared {
             callback_max_us: [&self.input, &self.send, &self.monitor]
                 .iter().map(|meter| meter.max_us.load(Relaxed)).max().unwrap_or(0),
             deadline_misses: self.deadlines.load(Relaxed),
+            ai_max_us: self.ai_max_us.load(Relaxed),
+            ai_misses: self.ai_misses.load(Relaxed),
         }
     }
 }
 
 pub struct Session {
+    voice: voice::Control,
     monitor: Option<pipeline::MonitorControl>,
     shared: Arc<Shared>,
     clips: clips::Sender,
     streams: Vec<cpal::Stream>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<voice::Engine>>,
 }
 
 impl Session {
     pub fn start(route: Route, controls: Controls) -> Result<Self, String> {
+        Self::start_prepared(route, controls, None)
+    }
+
+    pub fn start_prepared(
+        route: Route,
+        controls: Controls,
+        ai: Option<voxora_ai::Renderer>,
+    ) -> Result<Self, String> {
         let state = Arc::new(Shared::default());
-        state.update(controls)?;
+        let (mut voice, engine) = voice::channel();
+        voice.set(&state, controls, ai.map(voice::boxed))?;
         let (mut streams, mut worker) = backend::prepare(route.clone(), &state)?;
+        worker.voice = engine;
         // The backend orders streams as send, optional headphones, optional mic.
         // A preview-only session keeps its headphones as the main output.
         let monitor = route.send.map(|id| {
@@ -224,6 +269,7 @@ impl Session {
         let (clips, player) = clips::channel();
         worker.clips = Some(player);
         let mut session = Self {
+            voice,
             monitor,
             shared: state.clone(),
             clips,
@@ -250,6 +296,9 @@ impl Session {
                     {
                         state.fault.store(PROCESSING, Release);
                     }
+                    // The control thread joins and releases even the final
+                    // native renderer. Avoid plugin teardown on the DSP worker.
+                    worker.voice
                 })
                 .map_err(|error| error.to_string())?,
         );
@@ -257,7 +306,15 @@ impl Session {
     }
 
     pub fn set_controls(&mut self, controls: Controls) -> Result<(), String> {
-        self.shared.update(controls)
+        self.set_prepared(controls, None)
+    }
+
+    pub fn set_prepared(
+        &mut self,
+        controls: Controls,
+        ai: Option<voxora_ai::Renderer>,
+    ) -> Result<(), String> {
+        self.voice.set(&self.shared, controls, ai.map(voice::boxed))
     }
 
     pub fn set_monitor(&mut self, id: Option<String>) -> Result<(), String> {
@@ -299,6 +356,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Release);
+        self.shared.review.clear();
         self.monitor = None;
         self.streams.clear();
         if let Some(worker) = self.worker.take() {

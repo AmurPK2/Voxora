@@ -1,15 +1,25 @@
-import type { Engine, Snapshot, Controls, Device, Effect, Route, ReviewAction } from './api';
+import type { Engine, Snapshot, Controls, Device, Effect, Route, ReviewAction, AiCatalog } from './api';
 import { canMonitor } from './routing';
 
 export class Session {
   devices = $state.raw<Device[]>([]);
   effects = $state.raw<Effect[]>([]);
+  catalog = $state.raw<AiCatalog>({ voices: [], credits: '', message: '' });
+  catalogError = $state('');
+  loadingCatalog = $state(false);
+  locating = $state(false);
   snapshot = $state.raw<Snapshot | null>(null);
   route = $state<Route>({ input: null, send: null, monitor: null, stable: false });
-  controls = $state<Controls>({ effect: 'clean', intensity: 0.8, gain: 0.8, monitorGain: 0.25, muted: false });
+  controls = $state<Controls>({ effect: 'clean', inputHz: 125, intensity: 0.8, gain: 0.8, monitorGain: 0.25, muted: false });
   running = $derived(!!this.snapshot?.running);
   preview = $derived(this.running && !this.snapshot?.route.send);
-  active = $derived(this.effects.find(e => e.id === this.controls.effect));
+  ai = $derived(this.controls.effect.startsWith('ai:'));
+  speaker = $derived(this.catalog.voices.find(v => v.id === this.controls.effect));
+  availableVoices = $derived(this.catalog.voices.filter(v => v.available).length);
+  active = $derived(this.ai ? this.speaker : this.effects.find(e => e.id === this.controls.effect));
+  canStart = $derived(!!this.active && (!this.ai || !!this.speaker?.available) && !this.locating);
+  switching = $derived(this.running && (this.controls.effect !== this.snapshot?.controls.effect ||
+    (this.ai && this.controls.inputHz !== this.snapshot?.controls.inputHz)));
   busy = $state<'Starting' | 'Stopping' | null>(null);
   refreshing = $state(false);
   preparingPad = $state(false);
@@ -35,6 +45,7 @@ export class Session {
 
   connect() {
     void this.refresh();
+    void this.loadCatalog();
     let alive = true;
     let timer: number;
     let tick = 0;
@@ -55,6 +66,23 @@ export class Session {
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('focus', wake);
     };
+  }
+
+  async loadCatalog(locate = false) {
+    if (this.loadingCatalog || (locate && (this.running || this.busy || !this.snapshot || this.disconnected))) return;
+    this.loadingCatalog = true;
+    this.locating = locate;
+    this.catalogError = '';
+    try {
+      const result = locate ? await this.engine.locateVoices() : await this.engine.aiVoices();
+      if (result) this.catalog = result;
+    } catch (error) {
+      // Optional models must never delay device discovery or disable local effects.
+      this.catalogError = String(error);
+    } finally {
+      this.loadingCatalog = false;
+      this.locating = false;
+    }
   }
 
   async refresh() {
@@ -94,7 +122,7 @@ export class Session {
   }
 
   async start(preview: boolean) {
-    if (this.running || this.busy || !this.snapshot || this.disconnected || !this.active) return;
+    if (this.running || this.busy || !this.snapshot || this.disconnected || !this.canStart) return;
     const route = { ...this.route, send: preview ? null : this.route.send };
     if (preview ? !this.monitoring : !route.send) return;
     this.busy = 'Starting';
@@ -220,6 +248,13 @@ export class Session {
   // responds. Stop invalidates this generation without waiting for a reply.
   async change(patch: Partial<Controls>) {
     if (this.busy || this.disconnected) return;
+    if (patch.effect?.startsWith('ai:') && !this.catalog.voices.some(v => v.id === patch.effect && v.available)) return;
+    if (patch.muted && this.switching) {
+      // Never wait behind model preparation or submit stale full controls to mute.
+      await this.stop();
+      if (!this.failure) this.failure = 'Stopped all audio to mute safely during a voice change.';
+      return;
+    }
     if (patch.monitorGain === 0 && this.controls.monitorGain > 0) this.previousGain = this.controls.monitorGain;
     this.controls = { ...this.controls, ...patch };
     if (!this.running) return;

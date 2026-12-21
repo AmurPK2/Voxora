@@ -1,6 +1,6 @@
 [package]
 name = "voxora-core"
-version = "3.0.0-alpha.2"
+version = "3.0.0-alpha.3"
 edition = "2024"
 publish = false
 

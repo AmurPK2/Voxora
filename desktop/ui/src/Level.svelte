@@ -1,18 +1,32 @@
 <script lang="ts">
-  let { label, ariaLabel, value, max = 1, disabled = false, change }: {
-    label: string; ariaLabel?: string; value: number; max?: number; disabled?: boolean; change(value: number): boolean | Promise<void>
+  let { label, ariaLabel, value, min = 0, max = 1, hz = false, disabled = false, change }: {
+    label: string; ariaLabel?: string; value: number; min?: number; max?: number; hz?: boolean;
+    disabled?: boolean; change(value: number): boolean | Promise<void>
   } = $props();
-  let percent = $derived(Math.round(value * 100));
+  let scale = $derived(hz ? 1 : 100);
+  // Changing the voice's input pitch prepares a new model. Drag locally,
+  // then submit the final frequency once when the native range commits.
+  let draftHz = $state<number | null>(null);
+  let position = $derived(draftHz ?? Math.round(value * scale));
+  let display = $derived(position + (hz ? ' Hz' : '%'));
 </script>
 
-<label class="level">
+<label class={['level', { hz }]}>
   <span>{label}</span>
-  <input type="range" min="0" max={Math.round(max * 100)} value={percent} {disabled}
-    style:--fill={percent / max + '%'} aria-label={ariaLabel} aria-valuetext={percent + '%'}
+  <input type="range" min={Math.round(min * scale)} max={Math.round(max * scale)} value={position} {disabled}
+    style:--fill={(position / scale - min) / (max - min) * 100 + '%'} aria-label={ariaLabel ?? label} aria-valuetext={display}
     oninput={event => {
-      if (change(event.currentTarget.valueAsNumber / 100) === false) event.currentTarget.valueAsNumber = percent;
+      if (hz) draftHz = event.currentTarget.valueAsNumber;
+      else if (change(event.currentTarget.valueAsNumber / scale) === false) event.currentTarget.valueAsNumber = position;
+    }}
+    onchange={event => {
+      if (hz) {
+        const next = event.currentTarget.valueAsNumber;
+        draftHz = null;
+        if (next !== value) void change(next);
+      }
     }} />
-  <output>{percent}%</output>
+  <output>{display}</output>
 </label>
 
 <style>
@@ -21,6 +35,7 @@
     gap: 12px; font-size: 13px; font-weight: 500;
   }
   output { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; color: var(--burnt); }
+  .hz { grid-template-columns: auto minmax(44px, 1fr) 3.9em; gap: 9px; }
   input {
     appearance: none; margin: 0; width: 100%; height: 26px; cursor: pointer;
     background: linear-gradient(to right, #ffac72, var(--accent) var(--fill), #30313624 var(--fill)) center / 100% 5px no-repeat;

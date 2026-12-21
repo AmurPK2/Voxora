@@ -1,5 +1,4 @@
-//! Offline analysis of an explicitly supplied take. Mirrors the units and
-//! quality checks from voice_analysis.py. No live input, audio I/O or storage.
+//! Analysis of explicitly supplied samples. No device handles or file I/O.
 use crate::filter::{Filter, cascade};
 use realfft::{RealFftPlanner, num_complex::Complex32};
 use serde::Serialize;
@@ -89,6 +88,72 @@ fn pitch(samples: &[f32]) -> Pitch {
     Pitch {
         hz,
         strength: b.min(1.),
+    }
+}
+
+/// Five-second preview calibration. Keep only one decimated 50 ms window
+/// and up to 100 reliable fundamental-frequency estimates, all inline.
+pub struct PitchTracker {
+    low: [Filter; 3],
+    window: [f32; WIDTH / 8],
+    filled: usize,
+    votes: [f32; 100],
+    count: usize,
+}
+
+impl Default for PitchTracker {
+    fn default() -> Self {
+        Self {
+            low: [Filter::low(2100.); 3],
+            window: [0.; WIDTH / 8],
+            filled: 0,
+            votes: [0.; 100],
+            count: 0,
+        }
+    }
+}
+
+impl PitchTracker {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+    pub fn push(&mut self, mono: &crate::Block) {
+        for chunk in mono.as_chunks::<8>().0 {
+            let mut reduced = 0.;
+            for &x in chunk {
+                reduced = cascade(&mut self.low, crate::safe_sample(x));
+            }
+            self.window[self.filled] = reduced;
+            self.filled += 1;
+        }
+        if self.filled == self.window.len() {
+            let energy = self.window.iter().map(|s| s * s).sum::<f32>();
+            if energy > 0.001_f32.powi(2) * self.filled as f32 && self.count < self.votes.len() {
+                let p = pitch(&self.window);
+                if p.strength >= 0.62 && (75.0..=300.0).contains(&p.hz) {
+                    self.votes[self.count] = p.hz;
+                    self.count += 1;
+                }
+            }
+            self.filled = 0;
+            self.window.fill(0.);
+        }
+    }
+    pub fn estimate(&self) -> Option<f32> {
+        // Discard short takes and unstable octave jumps. A suggestion always
+        // requires a separate confirmation before retuning the live model.
+        if self.count < 24 {
+            return None;
+        }
+        let mut votes = self.votes;
+        let valid = &mut votes[..self.count];
+        valid.sort_unstable_by(f32::total_cmp);
+        let median = valid[self.count / 2];
+        let consistent = valid
+            .iter()
+            .filter(|&&hz| (median / 1.35..=median * 1.35).contains(&hz))
+            .count();
+        (consistent * 3 >= self.count * 2).then(|| median.round())
     }
 }
 

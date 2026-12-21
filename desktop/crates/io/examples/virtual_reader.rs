@@ -20,7 +20,7 @@ const USAGE: &str = "Start voxora-cli live --send <playback-ID> --effect <ID> wi
 #[derive(Debug, PartialEq)]
 struct Options<'a> {
     id: &'a str,
-    effect: Effect,
+    effect: &'a str,
     seconds: usize,
 }
 
@@ -39,7 +39,12 @@ fn parse(args: &[String]) -> Result<Options<'_>, String> {
     let mut seconds = None;
     for [flag, value] in options.as_chunks::<2>().0 {
         match flag.as_str() {
-            "--effect" if effect.is_none() => effect = Some(value.parse::<Effect>()?),
+            "--effect" if effect.is_none() => {
+                if voxora_ai::find(value).is_none() {
+                    value.parse::<Effect>()?;
+                }
+                effect = Some(value.as_str());
+            }
             "--seconds" if seconds.is_none() => {
                 seconds = Some(
                     value
@@ -54,7 +59,7 @@ fn parse(args: &[String]) -> Result<Options<'_>, String> {
     }
     Ok(Options {
         id,
-        effect: effect.unwrap_or(Effect::Radio),
+        effect: effect.unwrap_or("radio"),
         seconds: seconds.unwrap_or(6),
     })
 }
@@ -118,17 +123,29 @@ struct Level {
     peak: f32,
 }
 
-fn reference(effect: Effect, windows: usize) -> Result<Vec<f32>, String> {
+fn reference(id: &str, windows: usize) -> Result<Vec<f32>, String> {
     let mut fixture = Fixture::new();
     let mut processor = Processor::new();
+    let mut ai = if voxora_ai::find(id).is_some() {
+        let root = voxora_ai::discover().ok_or("Set VOXORA_24_ROOT for AI verification.")?;
+        Some(voxora_ai::Renderer::prepare(&root, id, 125.)?)
+    } else {
+        None
+    };
+    let effect = id.parse::<Effect>().ok();
     let mut levels = Vec::with_capacity(windows + PERIOD);
     // Discard a full cycle to warm the shifter, filters and delay taps.
     for i in 0..windows + PERIOD * 2 {
         let (mut source, mut output) = ([0.; 480], [0.; 480]);
         fixture.next_block(&mut source);
-        processor.process(&source, &mut output, effect, 0.8);
-        if effect.latency_samples() > 0 && !processor.healthy() {
-            return Err("The reference pitch shifter failed.".into());
+        if let Some(renderer) = &mut ai {
+            renderer.process(&source, &mut output, 0.8)?;
+        } else {
+            let effect = effect.ok_or("Unknown reference effect")?;
+            processor.process(&source, &mut output, effect, 0.8);
+            if effect.latency_samples() > 0 && !processor.healthy() {
+                return Err("The reference pitch shifter failed.".into());
+            }
         }
         if i >= PERIOD {
             levels.push((output.iter().map(|x| x * x).sum::<f32>() / 480.).sqrt());
@@ -301,7 +318,7 @@ mod tests {
             parse(&args("--verify cable")).unwrap(),
             Options {
                 id: "cable",
-                effect: Effect::Radio,
+                effect: "radio",
                 seconds: 6
             }
         );
@@ -309,7 +326,7 @@ mod tests {
             parse(&args("--verify cable --seconds 60 --effect clean")).unwrap(),
             Options {
                 id: "cable",
-                effect: Effect::Clean,
+                effect: "clean",
                 seconds: 60
             }
         );
@@ -348,7 +365,7 @@ mod tests {
     }
     #[test]
     fn detects_fixture_at_unknown_phase_and_catches_dropouts() {
-        let expected = reference(Effect::Radio, WINDOWS).unwrap();
+        let expected = reference("radio", WINDOWS).unwrap();
         let mut levels: Vec<_> = expected[75..75 + WINDOWS]
             .iter()
             .map(|x| x * 0.31)
@@ -374,7 +391,7 @@ mod tests {
     }
 
     fn verify_offset(effect: Effect, windows: usize) {
-        let expected = reference(effect, windows).unwrap();
+        let expected = reference(effect.id(), windows).unwrap();
         // A second client does not know the sender's phase. Begin many
         // syllables later and straddle adjacent 10 ms output blocks.
         let mut source = Fixture::new();

@@ -1,10 +1,11 @@
 [package]
 name = "voxora-cli"
-version = "3.0.0-alpha.2"
+version = "3.0.0-alpha.3"
 edition = "2024"
 publish = false
 
 [dependencies]
+voxora-ai = { path = "../ai" }
 voxora-core = { path = "../core" }
 voxora-io = { path = "../io" }
 hound = "=3.5.1"

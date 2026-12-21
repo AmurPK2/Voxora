@@ -8,7 +8,7 @@ from glass import (Backdrop, Card, Glass, Segments, Switch, Trace, panel, ramp, 
 from pathlib import Path
 
 BRAND = 'Voxora'
-VERSION = '2.3.0'
+VERSION = '2.4.0'
 RELEASE = 'Aurora'
 AUTHOR = 'AmurPK2'
 

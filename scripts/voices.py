@@ -1,7 +1,7 @@
 """Offline importer for Voxora's optional, separately licensed AI voices.
 
 Only the selected release's VST3, plugin notices and model assets can be
-copied. Neither the app nor this utility downloads packages. No audio devices
+copied. This offline utility never downloads packages. No audio devices
 are opened. Keep the original model cards and licenses from the publishers.
 """
 import argparse

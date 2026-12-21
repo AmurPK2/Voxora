@@ -1,5 +1,8 @@
 # Local data, captures, third-party voice packs and machine-specific builds
 .venv/
+/runtime/
+/.voxora-setup*
+/.voxora-installed*
 .env*
 __pycache__/
 *.py[cod]

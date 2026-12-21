@@ -38,12 +38,16 @@ try:
     y=c.render(np.zeros(BLOCK,'f'),w.settings)
     assert np.isfinite(y).all()
     result['pass_vst']=w.has_ai
-    w.grab().save(str(root/'tests/host-preview.png'))
+    if os.getenv('VOXORA_INSTALL_CHECK') == 'all' and not w.has_ai:
+        raise RuntimeError('The complete voice pack was not detected.')
+    if not os.getenv('VOXORA_INSTALL_CHECK'):
+        w.grab().save(str(root/'tests/host-preview.png'))
     w.close()
     app.PREFS.unlink(missing_ok=True)
     result['passed']=True
 except BaseException:
     result['error']=traceback.format_exc()
 finally:
-    out.write_text(json.dumps(result,indent=2),encoding='utf-8')
+    if not os.getenv('VOXORA_INSTALL_CHECK') or not result['passed']:
+        out.write_text(json.dumps(result,indent=2),encoding='utf-8')
 if not result['passed']:sys.exit(1)

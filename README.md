@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/AmurPK2/Voxora/releases/latest">Download for Windows</a></strong>
+  <strong><a href="https://github.com/AmurPK2/Voxora/releases/download/v2.4.0/Voxora-Setup-2.4.0.exe">Download Voxora for Windows (.exe)</a></strong>
   &nbsp; · &nbsp; <a href="#first-call">First call</a>
   &nbsp; · &nbsp; <a href="docs/audio.md">Audio &amp; latency</a>
   &nbsp; · &nbsp; <a href="#optional-ai-voices">AI voices</a>
@@ -14,7 +14,7 @@
 
 Change your voice in games, calls and meetings. Hear the result in your headphones and send it to any Windows app that accepts a microphone. Voice processing runs locally without an account or an API key.
 
-**2.3.0 Aurora** brings a shorter send buffer, automatic recovery after a stall and a new *Revoice* setting for local AI voices.
+**[Get Voxora 2.4.0 for Windows x64](https://github.com/AmurPK2/Voxora/releases/download/v2.4.0/Voxora-Setup-2.4.0.exe)** · One installer, about 14 MB. Choose your voices once. No separate Python setup, command line or manual model downloads.
 
 ![Voxora with Skye selected, live routing and voice tuning controls](docs/voxora.png)
 
@@ -28,24 +28,25 @@ Change your voice in games, calls and meetings. Hear the result in your headphon
 
 ## Install
 
-Use Windows x64 and standard **[Python 3.14 x64](https://www.python.org/downloads/windows/)**. Setup downloads pinned dependencies into the extracted app folder. Use a writable folder and keep its contents together.
+1. Run **[Voxora-Setup-2.4.0.exe](https://github.com/AmurPK2/Voxora/releases/download/v2.4.0/Voxora-Setup-2.4.0.exe)** on Windows x64. Allow 1 GB of free space and an internet connection during setup.
+2. Choose **Install all 25** for the full app or **9 effects only** for a lighter install.
+3. Choose **Open Voxora**. Next time, use the desktop or Start menu shortcut. Local voice processing works offline.
 
-1. Download **Voxora-2.3.0-Windows-x64.zip** from [Releases](https://github.com/AmurPK2/Voxora/releases/latest) and extract it.
-2. Open PowerShell in the extracted folder. Run `.\scripts\setup.ps1 -UsePrebuilt` once.
-3. Open **Voxora.exe**. The microphone starts off.
+| Choose | What setup installs | One-time download after launch |
+| --- | --- | ---: |
+| Install all 25 | 9 effects, 16 AI voices, soundboard and Voice lab | ~350 MB |
+| 9 effects only | 9 effects and the soundboard | ~140 MB |
 
-The Windows ZIP includes the native effect engine and launcher. The source archive builds them locally. Both require Python. For system-wide audio, install a compatible virtual audio device separately. Headphone monitoring works without one.
+Setup includes a private copy of Python. It checks the files downloaded from PyPI, Project Beatrice and Hugging Face before installing them. Retry reuses completed components. The installer is unsigned. See [release notes and checksum](https://github.com/AmurPK2/Voxora/releases/latest).
+
+**For calls** you need a virtual microphone. Setup detects supported devices. If none are found, choose **Set up VB-CABLE** after installation. Windows asks for permission to open the separate driver installer. Finish that setup and restart Windows. [VB-CABLE](https://www.vb-cable.com/) by VB-Audio is donationware. Contributions are welcome. Review [VB-Audio’s terms](https://vb-audio.com/Services/licensing.htm) for professional use. Headphone monitoring works without a virtual mic.
 
 <details>
-<summary>Install the Windows ZIP with Python commands</summary>
+<summary>Existing installs, adding voices and removing Voxora</summary>
 
-If local policy prevents PowerShell scripts from running, use the Python launcher from the extracted release folder.
+Already running the complete 2.3.0 app? Your current shortcut and local presets still work. The new setup uses a separate per-user folder at `%LOCALAPPDATA%\Programs\Voxora` and leaves previous source folders in place. Keep using your current copy if you do not want a second installation.
 
-~~~powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements.txt
-.\Voxora.exe
-~~~
+To add AI later, close Voxora and run the installer again. Choose **Add AI voices** and review the terms. To remove this per-user copy, close the app, back up any tuning or converted samples you want to keep, then remove the installed Voxora folder and its shortcuts. A separately installed virtual cable is managed by its publisher.
 
 </details>
 
@@ -61,17 +62,9 @@ For private listening, turn off **System-wide** and leave **Hear myself** on. **
 
 ## Optional AI voices
 
-The voice packs and Beatrice plugin are distributed separately by their authors. The complete set enables the AI tabs and Voice lab. Some voices have personal or non-commercial terms. Review [the credits](Stemmer.txt) and the original terms for your intended use.
+**Install all 25** fetches the required versions directly from their publishers. Some voices are for personal, non-commercial use only. Review [the credits](Stemmer.txt) and each publisher’s terms before installing or sharing converted speech.
 
-Run the first command to see the exact source links and versions. Place the specified Windows plugin and eight voice packs in a dedicated folder, close Voxora and run the remaining commands with your folder path.
-
-```powershell
-.\.venv\Scripts\python.exe scripts\voices.py --sources
-.\.venv\Scripts\python.exe scripts\voices.py --import-from "D:\VoxoraPacks"
-.\.venv\Scripts\python.exe scripts\voices.py --check
-```
-
-Reopen Voxora and run **My voice** to check the additional presets against your own reading. Try **Natural** for a baseline, **Revoice** for register-dependent resonance or **Expressive** for more pitch movement. Converted speech can retain recognizable aspects of your delivery.
+Run **My voice** to check the additional presets against your own reading. Try **Natural** for a baseline, **Revoice** for register-dependent resonance or **Expressive** for more pitch movement. Converted speech can retain recognizable aspects of your delivery.
 
 ## Privacy
 
@@ -82,6 +75,8 @@ Reopen Voxora and run **My voice** to check the additional presets against your 
 
 ## Build from source
 
+For contributors only. Source builds require standard CPython 3.14 x64 and Git.
+
 ```powershell
 git clone https://github.com/AmurPK2/Voxora.git
 cd Voxora
@@ -90,5 +85,7 @@ cd Voxora
 ```
 
 The build uses the Windows .NET Framework 4.x compiler and a project-local Zig compiler. If Python discovery fails, pass `-Python "C:\path\to\python.exe"` to setup. Use `.\scripts\build.ps1` for subsequent offline builds with Voxora closed. See the [DSP notes](dsp/README.md) and [offline test commands](docs/audio.md#offline-checks).
+
+To package the single Windows installer, use `.\.venv\Scripts\python.exe scripts\package.py` after building. The package builder downloads and verifies the embeddable Python archive. For offline import into a source build, see [the setup guide](docs/setup.md).
 
 Built by [@AmurPK2](https://github.com/AmurPK2). See [third-party notices](docs/credits.md) for dependency and voice credits.

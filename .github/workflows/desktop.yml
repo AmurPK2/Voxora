@@ -1,0 +1,71 @@
+name: Voxora desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, rewrite/rust]
+    paths:
+      - desktop/**
+      - dsp/include/**
+      - assets/Voxora.*
+      - .github/workflows/desktop.yml
+  pull_request:
+    paths:
+      - desktop/**
+      - dsp/include/**
+      - assets/Voxora.*
+      - .github/workflows/desktop.yml
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Desktop on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.16.0'
+      - name: Install Tauri and ALSA build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl wget file libwebkit2gtk-4.1-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libclang-dev
+      - name: Install stable Rust with formatting and lint tools
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+      - run: rustc +stable -Vv
+      - name: Install locked UI dependencies
+        run: npm --prefix ui ci
+      - name: Type-check Svelte and TypeScript
+        run: npm --prefix ui run check
+      - name: Run UI smoke tests with a fake engine
+        run: npm --prefix ui test
+      - name: Build local UI assets for Tauri
+        run: npm --prefix ui run build
+      - name: Check Rust formatting
+        run: cargo +stable fmt --all -- --check
+      - name: Lint every workspace target
+        run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run Rust tests without hardware
+        run: cargo +stable test --workspace --locked
+      - name: Run accelerated 108-minute clock drift and stall matrix
+        run: cargo +stable test --release --locked -p voxora-io --lib -- --ignored --exact pipeline::tests::independent_clocks
+      - name: Build production binaries with embedded UI
+        run: cargo +stable build --release --workspace --locked --features voxora-desktop/custom-protocol
+      - name: Exercise every effect on a synthetic input
+        run: cargo +stable run --release --locked -p voxora-cli -- bench all 1

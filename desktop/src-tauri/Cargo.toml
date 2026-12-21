@@ -1,0 +1,22 @@
+[package]
+name = "voxora-desktop"
+version = "3.0.0-alpha.1"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.1", features = [] }
+rfd = "=0.15.4"
+symphonia = { version = "=0.5.5", default-features = false, features = ["wav", "pcm", "flac", "mp3"] }
+rubato = "=0.16.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+voxora-core = { path = "../crates/core" }
+voxora-io = { path = "../crates/io" }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

@@ -1,0 +1,257 @@
+//! Device discovery, clock conversion and native real-time audio routes.
+//!
+//! Control thread owns device lifetimes. Each device callback owns exactly
+//! one end of a preallocated SPSC. Only the DSP worker touches resamplers.
+
+mod backend;
+mod clips;
+mod pipeline;
+
+pub use backend::devices;
+use cpal::traits::StreamTrait;
+use serde::{Deserialize, Serialize};
+use std::{
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool, AtomicU8, AtomicU32, AtomicU64,
+            Ordering::{Acquire, Relaxed, Release},
+        },
+    },
+    thread::{self, JoinHandle},
+    time::Instant,
+};
+use voxora_core::Effect;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub input: bool,
+    pub backend: String,
+    pub formats: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Route {
+    /// None explicitly selects the deterministic fixture, never a default mic.
+    pub input: Option<String>,
+    pub send: Option<String>,
+    pub monitor: Option<String>,
+    pub stable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Controls {
+    pub effect: String,
+    pub intensity: f32,
+    pub gain: f32,
+    pub monitor_gain: f32,
+    pub muted: bool,
+}
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub input_peak: f32,
+    pub send_peak: f32,
+    pub monitor_peak: f32,
+    pub underruns: u64,
+    pub overruns: u64,
+    pub frames: u64,
+    pub error: Option<String>,
+    pub send_queue_ms: f32,
+    pub monitor_queue_ms: f32,
+    pub send_drift_ppm: f32,
+    pub monitor_drift_ppm: f32,
+    pub callback_max_us: u64,
+    pub deadline_misses: u64,
+}
+
+#[derive(Default)]
+struct Meter {
+    peak: AtomicU32,
+    queued: AtomicU32,
+    drift: AtomicU32,
+    gain: AtomicU32,
+    prefill: AtomicU32,
+    max_us: AtomicU64,
+    calls: AtomicU64,
+}
+
+impl Meter {
+    fn finish(&self, started: Instant, frames: usize, rate: u32, state: &Shared) {
+        let micros = started.elapsed().as_micros() as u64;
+        // Each max_us has a single writer. Avoid a CAS loop in the callback.
+        self.max_us
+            .store(micros.max(self.max_us.load(Relaxed)), Relaxed);
+        self.calls.fetch_add(1, Relaxed);
+        if micros * u64::from(rate) > frames as u64 * 1_000_000 {
+            state.deadlines.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+const DISCONNECTED: u8 = 1;
+const NO_DATA: u8 = 2;
+const PROCESSING: u8 = 3;
+
+#[derive(Default)]
+struct Shared {
+    stopped: AtomicBool,
+    fault: AtomicU8,
+    /// Odd generations are muted. Both edges invalidate previously queued send audio.
+    epoch: AtomicU64,
+    clip_generation: AtomicU64,
+    preset: AtomicU64,
+    input: Meter,
+    send: Meter,
+    monitor: Meter,
+    underruns: AtomicU64,
+    overruns: AtomicU64,
+    frames: AtomicU64,
+    deadlines: AtomicU64,
+}
+
+fn read(value: &AtomicU32) -> f32 {
+    f32::from_bits(value.load(Relaxed))
+}
+
+impl Shared {
+    fn running(&self) -> bool {
+        !self.stopped.load(Acquire) && self.fault.load(Acquire) == 0
+    }
+
+    fn update(&self, controls: Controls) -> Result<(), String> {
+        // Invalid edits must never prevent an emergency mute.
+        if controls.muted && self.epoch.load(Acquire) & 1 == 0 {
+            self.epoch.fetch_add(1, Release);
+            self.clip_generation.fetch_add(1, Release);
+            self.send.peak.store(0, Relaxed);
+        }
+        let effect = controls.effect.parse::<Effect>()?;
+        if !(0.0..=1.0).contains(&controls.intensity)
+            || !(0.0..=1.5).contains(&controls.gain)
+            || !(0.0..=0.5).contains(&controls.monitor_gain)
+        {
+            return Err("Intensity or volume is outside the supported range.".into());
+        }
+        let index = Effect::ALL
+            .iter()
+            .position(|item| *item == effect)
+            .ok_or("Unsupported voice. Select an installed effect.")?;
+        let packed = (index as u64) << 32 | u64::from(controls.intensity.to_bits());
+        let previous = self.preset.swap(packed, Release);
+        if effect != Effect::Bypass && Effect::ALL[(previous >> 32) as usize] == Effect::Bypass {
+            // Deliberately re-prime when leaving raw passthrough. Do not let
+            // buffered dry speech escape after selecting a processed voice.
+            self.epoch.fetch_add(2, Release);
+            self.send.peak.store(0, Relaxed);
+        }
+        self.send.gain.store(controls.gain.to_bits(), Release);
+        self.monitor
+            .gain
+            .store(controls.monitor_gain.to_bits(), Release);
+        if !controls.muted && self.epoch.load(Acquire) & 1 != 0 {
+            self.epoch.fetch_add(1, Release);
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Stats {
+        Stats {
+            input_peak: read(&self.input.peak),
+            send_peak: if self.epoch.load(Acquire) & 1 == 0 { read(&self.send.peak) } else { 0.0 },
+            monitor_peak: read(&self.monitor.peak),
+            underruns: self.underruns.load(Relaxed),
+            overruns: self.overruns.load(Relaxed),
+            frames: self.frames.load(Relaxed),
+            error: match self.fault.load(Acquire) {
+                0 => None,
+                DISCONNECTED => Some("Audio route disconnected or changed. Reconnect, refresh devices and start again.".into()),
+                NO_DATA => Some("No audio callbacks for two seconds. Check device access and restart the route.".into()),
+                _ => Some("Audio processing stopped. Check formats and restart.".into()),
+            },
+            send_queue_ms: read(&self.send.queued),
+            monitor_queue_ms: read(&self.monitor.queued),
+            send_drift_ppm: read(&self.send.drift),
+            monitor_drift_ppm: read(&self.monitor.drift),
+            callback_max_us: [&self.input, &self.send, &self.monitor]
+                .iter().map(|meter| meter.max_us.load(Relaxed)).max().unwrap_or(0),
+            deadline_misses: self.deadlines.load(Relaxed),
+        }
+    }
+}
+
+pub struct Session {
+    shared: Arc<Shared>,
+    clips: clips::Sender,
+    streams: Vec<cpal::Stream>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    pub fn start(route: Route, controls: Controls) -> Result<Self, String> {
+        let state = Arc::new(Shared::default());
+        state.update(controls)?;
+        let (streams, mut worker) = backend::prepare(route, &state)?;
+        let (clips, player) = clips::channel();
+        worker.clips = Some(player);
+        let mut session = Self {
+            shared: state.clone(),
+            clips,
+            streams,
+            worker: None,
+        };
+        // Open the outgoing route before capture. A failed start drops all streams.
+        for stream in &session.streams {
+            stream
+                .play()
+                .map_err(|e| format!("Cannot start audio. Check device access. {e}"))?;
+        }
+        session.worker = Some(
+            thread::Builder::new()
+                .name("voxora-dsp".into())
+                .spawn(move || {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(&state)))
+                        .is_err()
+                    {
+                        state.fault.store(PROCESSING, Release);
+                    }
+                })
+                .map_err(|error| error.to_string())?,
+        );
+        Ok(session)
+    }
+
+    pub fn set_controls(&mut self, controls: Controls) -> Result<(), String> {
+        self.shared.update(controls)
+    }
+
+    /// Trigger a predecoded 48 kHz mono clip. A new pad replaces the current one.
+    pub fn play_clip(&mut self, samples: Arc<[f32]>, gain: f32) -> Result<(), String> {
+        self.clips.enqueue(&self.shared, samples, gain)
+    }
+
+    /// Invalidate even in-flight mixed packets. Speech continues uninterrupted.
+    pub fn stop_clips(&mut self) {
+        self.shared.clip_generation.fetch_add(1, Release);
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.shared.snapshot()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.shared.stopped.store(true, Release);
+        self.streams.clear();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}

@@ -1,0 +1,35 @@
+{
+  "productName": "Voxora 3 Aurora",
+  "version": "3.0.0-alpha.1",
+  "identifier": "com.amurpk2.voxora3",
+  "build": {
+    "beforeDevCommand": "npm --prefix ui run dev",
+    "beforeBuildCommand": "npm --prefix ui run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Voxora 3.0 · Aurora",
+        "width": 1140, "height": 760, "minWidth": 800, "minHeight": 600,
+        "center": true, "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [
+        { "identifier": "studio", "windows": ["main"], "permissions": [] }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "useLocalToolsDir": true,
+    "icon": ["../../assets/Voxora.png", "../../assets/Voxora.ico"],
+    "category": "Music",
+    "shortDescription": "Local real-time voice effects and headphone preview",
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

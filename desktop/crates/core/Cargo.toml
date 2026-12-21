@@ -1,0 +1,12 @@
+[package]
+name = "voxora-core"
+version = "3.0.0-alpha.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+realfft = "3.5"
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+cc = "1.2"

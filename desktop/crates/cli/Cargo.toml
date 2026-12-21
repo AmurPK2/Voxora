@@ -1,0 +1,11 @@
+[package]
+name = "voxora-cli"
+version = "3.0.0-alpha.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+voxora-core = { path = "../core" }
+voxora-io = { path = "../io" }
+hound = "=3.5.1"
+serde_json = "1"

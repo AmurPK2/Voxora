@@ -1,0 +1,27 @@
+E-girl / Anime   ·   Personal, non-commercial use
+
+These models use published voice recordings. Keep the credits.
+Check the relevant terms before sharing, publishing or monetizing.
+See README.md and the source files under model for details.
+
+Hitsugi, Ohoshi, Tsukuyomi, Mahiro, Yomi and Yui
+GokRack Voice Collection by Mark-GokRack / 極落にんじん
+CC BY-NC 4.0 and additional terms for each voice.
+https://creativecommons.org/licenses/by-nc/4.0/
+https://huggingface.co/GokRack/beatrice-gokrack-voice-collection
+
+Hitsugi  ·  VTuber コフィン, DEEP CRIMSON. Use the name Hitsugi.
+Ohoshi  ·  お星 / のほしお. Yomi  ·  yomi @ Tatoeba.
+Mahiro  ·  黄琴まひろ. Yui  ·  ITAコーパス 音声提供者：奈落ゆい.
+Tsukuyomi  ·  つくよみちゃん © Rei Yumesaki / CV 夢前黎.
+Do not use Tsukuyomi to criticize or attack someone, advocate
+political or religious views, publish unrestricted explicit material
+or offer the converted audio as a reusable sound pack.
+
+Models by yasyune
+Kurage  ·  黄琴海月 (Kikoto Kurage). Credit wherever possible.
+Shigure  ·  刻鳴時雨（CV：丸ころ） 管理者：瓶詰め
+https://bindume-chan.booth.pm/items/3640133
+
+Optional local preview  ·  NB Samtale, Språkbanken, National Library
+of Norway (CC0). No preview recording is bundled with the release.
